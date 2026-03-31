@@ -1,0 +1,328 @@
+- name: Installer les dépendances de eSignet
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "esignet-main"
+    helm_wait_timeout: 15m
+  vars_files:
+    - vars/global-vars.yml
+    - vars/04-esignet-external-vars.yml
+    - vars/04-esignet-external-secret.yml
+
+  tasks:
+    - name: Transférer le répertoire esignet-external
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/esignet-external/"
+        dest: "{{ home_path }}/esignet-external/"
+        recursive: true
+    
+    - name: Copier le ConfigMap GLOBAL
+      template:
+        src: "{{ playbook_dir }}/esignet-external/common/esignet-global-configMap.yaml.j2"
+        dest: "{{ home_path }}/esignet-external/common/esignet-global-configMap.yaml"
+    
+    - name: Initialiser le Namespace eSignet
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: esignet
+        istio_injection: disabled
+
+    - name: Déployer le ConfigMap GLOBAL
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl apply -f esignet-global-configMap.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/common"
+    
+    - name: Initialiser les dépôts Helm
+      ansible.builtin.shell: |
+        helm repo add bitnami https://charts.bitnami.com/bitnami
+        helm repo add mosip https://mosip.github.io/mosip-helm
+        helm repo add kafka-ui https://provectus.github.io/kafka-ui-charts
+        helm repo update
+      args:
+        executable: /bin/bash
+    
+    - name: Initialiser le Namespace Postgres
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: postgres
+        istio_injection: disabled
+    
+    - name: Installer Postgres
+      ansible.builtin.shell: |
+        set -e
+        if helm status postgres -n postgres 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "Postgres already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install -n postgres postgres bitnami/postgresql \
+          --version 18.1.1 -f postgres-values.yaml --wait --timeout {{ helm_wait_timeout }}
+        kubectl -n postgres create secret generic db-common-secrets \
+          --from-literal=db-dbuser-password="{{ esignet_postgres.user_password }}" -o yaml --dry-run=client | kubectl apply -f -
+        helm upgrade --install -n postgres istio-addons chart/istio-addons \
+          --set postgresHost={{ esignet_postgres_host }} --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/postgres"
+    
+    - name: Copier les Secrets Postgres
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: esignet
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ esignet_postgres.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: Initialiser Postgres pour eSignet
+      ansible.builtin.shell: |
+        set -e
+        if kubectl get job db-esignet-init-job -n esignet -o jsonpath='{.status.succeeded}' 2>/dev/null | grep -q '^1$'; then
+          echo "Postgres already initialized, skipping"; exit 0; fi
+        helm -n esignet delete postgres-init 2>/dev/null || true
+        kubectl -n esignet delete secret db-common-secrets 2>/dev/null || true
+        helm -n esignet upgrade --install postgres-init mosip/postgres-init \
+          --version "12.0.1" \
+          --set dbUserPasswords.dbuserPassword="{{ esignet_postgres.user_password }}" \
+          -f postgres-init-values.yaml --wait --wait-for-jobs --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/postgres"
+    
+    - name: Initialiser le ConfigMap d'informations de Postgres
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl apply -f postgres-config.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/postgres"
+    
+    - name: Initialiser le Namespace Kafka
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: kafka
+        istio_injection: enabled
+    
+    - name: Installer Kafka
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status kafka -n kafka 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "Kafka already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install -n kafka kafka mosip/kafka \
+          --version 18.3.1 -f kafka-values.yaml --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/kafka"
+    
+    - name: Installer Kafka UI
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status kafka-ui -n kafka 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "Kafka UI already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install -n kafka kafka-ui kafka-ui/kafka-ui \
+          --version 0.4.2 -f kafka-ui-values.yaml --wait --timeout {{ helm_wait_timeout }}
+        helm upgrade --install -n kafka istio-addons chart/istio-addons \
+          --set kafkaUiHost={{ esignet_kafka_host }} \
+          --set installName=kafka-ui
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/kafka"
+    
+    - name: Initialiser le Namespace Redis
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: redis
+        istio_injection: enabled
+    
+    - name: Installer Redis
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status redis -n redis 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "Redis already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install -n redis redis bitnami/redis \
+          --version 22.0.7 -f redis-values.yaml --wait --timeout {{ helm_wait_timeout }}
+        kubectl apply -f redis-config.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/redis"
+    
+    - name: Initialiser le Namespace SoftHSM
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: softhsm
+        istio_injection: enabled
+    
+    - name: Installer SoftHSM pour eSignet
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status esignet-softhsm -n softhsm 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "SoftHSM for eSignet already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install -n softhsm esignet-softhsm mosip/softhsm \
+          --version 12.0.1 -f softhsm-values.yaml --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/softhsm"
+    
+    - name: Initialiser le Namespace Captcha
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: captcha
+        istio_injection: disabled
+    
+    - name: Installer Captcha Service pour eSignet
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm upgrade --install -n captcha captcha mosip/captcha \
+          --version 0.1.0-beta.1 --set metrics.serviceMonitor.enabled=false --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: Enregistrer les clés Captcha pour eSignet dans k8s
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n {{ item }} create secret generic esignet-captcha \
+          --from-literal=esignet-captcha-site-key={{ esignet_captcha.key }} \
+          --from-literal=esignet-captcha-secret-key={{ esignet_captcha.secret }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+      loop:
+        - esignet
+        - captcha
+      loop_control:
+        label: "Namespace: {{ item }}"
+    
+    - name: Injecter les clés Captcha pour eSignet dans Captcha Service
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if kubectl -n captcha get deployment captcha \
+          -o jsonpath="{.spec.template.spec.containers[0].env[?(@.name=='MOSIP_CAPTCHA_SECRET_ESIGNET')].name}" 2>/dev/null | grep -q "MOSIP_CAPTCHA_SECRET_ESIGNET"; then
+            echo "Updating Captcha key env var"
+            kubectl patch deployment -n captcha captcha --type='json' \
+              -p='[{"op": "replace", "path": "/spec/template/spec/containers/0/env[?(@.name==\"MOSIP_CAPTCHA_SECRET_ESIGNET\")]", "value": {"name": "MOSIP_CAPTCHA_SECRET_ESIGNET", "valueFrom": {"secretKeyRef": {"name": "esignet-captcha", "key": "esignet-captcha-secret-key"}}}}]'
+        else
+            echo "Adding Captcha key env var"
+            kubectl patch deployment -n captcha captcha --type='json' \
+              -p='[{"op": "add", "path": "/spec/template/spec/containers/0/env/-", "value": {"name": "MOSIP_CAPTCHA_SECRET_ESIGNET", "valueFrom": {"secretKeyRef": {"name": "esignet-captcha", "key": "esignet-captcha-secret-key"}}}}]'
+        fi
+      args:
+        executable: /bin/bash
+
+    - name: Ajouter l'URL de Keycloak pour eSignet
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl create configmap keycloak-host --from-literal=keycloak-external-url="https://{{ mosip_iam_external_host }}" -n esignet --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+    
+    - name: Vérifier la valeur de la clé MISP de eSignet
+      ansible.builtin.shell: |
+        kubectl get secret esignet-misp-onboarder-key -n esignet \
+          -o jsonpath='{.data.mosip-esignet-misp-key}' 2>/dev/null | base64 -d
+      register: esignet_misp_key
+      changed_when: false
+      failed_when: false
+    
+    - name: Initialiser la valeur de la clé MISP de eSignet si nécessaire
+      ansible.builtin.shell: |
+        kubectl create secret generic esignet-misp-onboarder-key -n esignet \
+         --from-literal=mosip-esignet-misp-key='' \
+         --dry-run=client -o yaml | kubectl apply -f -
+      when: esignet_misp_key.stdout | length == 0
+
+    - name: Initialiser le Namespace Config Server
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: config-server
+    
+    - name: Ajouter l'URL de Keycloak pour Config Server
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl create configmap keycloak-host -n config-server \
+          --from-literal=keycloak-external-host="{{ mosip_iam_external_host }}" \
+          --from-literal=keycloak-internal-host="{{ mosip_iam_external_host }}" \
+          --from-literal=keycloak-external-url="https://{{ mosip_iam_external_host }}" \
+          --from-literal=keycloak-internal-url="https://{{ mosip_iam_external_host }}" \
+          --from-literal=keycloak-internal-service-url="https://{{ mosip_iam_external_host }}/auth/" \
+          --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+    
+    - name: Copier les ConfigMaps pour Config Server
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: config-server
+        src_cluster_name: "{{ item.src_cluster_name}}"
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ esignet_config_server.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: Copier les Secrets pour Config Server
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: config-server
+        src_cluster_name: "{{ item.src_cluster_name}}"
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ esignet_config_server.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: Installer Config Server
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm upgrade --install -n config-server config-server mosip/config-server \
+           --version "12.0.1" \
+           --set gitRepo.uri="{{ esignet_config_server.gitRepo.uri }}" \
+           --set gitRepo.version="{{ esignet_config_server.gitRepo.version }}" \
+           --set gitRepo.searchFolders="{{ esignet_config_server.gitRepo.searchFolders }}" \
+           --set gitRepo.private="{{ esignet_config_server.gitRepo.private }}" \
+           --set gitRepo.username="{{ esignet_config_server.gitRepo.username }}" \
+           --set gitRepo.token="{{ esignet_config_server.gitRepo.token }}" \
+           -f config-server-values.yaml \
+           --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-external/config-server"
+    
+    - name: "Initialiser le Namespace Artifactory"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: artifactory
+    
+    - name: "Installer Artifactory"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n artifactory upgrade --install artifactory mosip/artifactory \
+          --version "12.0.1" \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash

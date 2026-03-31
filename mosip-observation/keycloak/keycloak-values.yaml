@@ -1,0 +1,7 @@
+ingress:
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  enabled: true
+  hostname: to.be.overriden
+  ingressClassName: nginx
+  tls: true

@@ -1,0 +1,57 @@
+# Override values for Mimoto partner-onboarder
+# Storage: NFS (S3 désactivé)
+# SSL: INSECURE activé (environnement sans certificat SSL valide)
+image:
+  registry: docker.io
+  repository: haytao/partner-onboarder-mimoto-keybinding #mosipid/partner-onboarder
+  tag: 1.3.0-beta.1
+
+extraEnvVarsCM:
+  - global
+  - keycloak-env-vars
+  - keycloak-host
+
+extraEnvVarsSecret:
+  - keycloak
+  - keycloak-client-secrets
+
+extraEnvVars:
+  - name: customnamespace
+    value: injiweb   # Remplacer par le namespace cible si différent
+
+onboarding:
+  configmaps:
+    onboarding:
+      ENABLE_INSECURE: "true"
+    onboarder-namespace:
+      ns_mimoto: injiweb
+      ns_esignet: esignet
+      ns_signup: signup
+
+  modules:
+  - enabled: false
+    name: mobileid
+  - enabled: true
+    name: mimoto-keybinding
+  - enabled: true
+    name: mimoto-oidc
+
+  secrets:
+    s3:
+      s3-user-secret: password
+
+  variables:
+    push_reports_to_s3: false
+    mosipid: false
+
+  volumes:
+    reports:
+      name: onboarder-reports
+      storageClass: nfs-client
+      accessModes:
+        - ReadWriteMany
+      size: 100Mi
+      mountDir: /home/mosip/reports
+      nfs:
+        server: "{{ hostvars[nfs_server_ansible_host].wg_address }}"
+        path: "/srv/nfs/mosip/{{ env_name }}/onboarding"

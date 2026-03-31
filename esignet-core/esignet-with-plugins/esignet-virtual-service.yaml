@@ -1,0 +1,35 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: VirtualService
+metadata:
+  name: esignet
+  namespace: esignet
+  labels:
+    app.kubernetes.io/component: mosip
+    app.kubernetes.io/instance: esignet
+    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/name: esignet
+spec:
+  gateways:
+  - istio-system/public
+  - istio-system/internal
+  hosts:
+  - "*"
+  http:
+  - match:
+    - uri:
+        prefix: /v1/esignet/
+    headers:
+      request:
+        set:
+          x-forwarded-proto: https
+      response:
+        set:
+          Cache-control: no-store
+          Pragma: no-cache
+          Strict-Transport-Security: max-age=31536000; includeSubDomains
+          X-Frame-Options: SAMEORIGIN
+    route:
+    - destination:
+        host: esignet-backend.external.svc
+        port:
+          number: 13512

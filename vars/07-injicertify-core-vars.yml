@@ -1,0 +1,19 @@
+injicertify_mosipid:
+  copy_configmaps:
+    - name: redis-config
+      namespace: config-server
+    - name: inji-stack-config
+      namespace: default
+    - name: artifactory-share
+      namespace: artifactory
+    - name: config-server-share
+      namespace: config-server
+    - name: softhsm-certify-share
+      namespace: softhsm
+  copy_secrets:
+    - name: redis
+      namespace: config-server
+    - name: keycloak-client-secrets
+      namespace: config-server
+    - name: certify-misp-onboarder-key
+      namespace: config-server

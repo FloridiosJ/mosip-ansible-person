@@ -1,0 +1,33 @@
+image:
+  registry: docker.io
+  repository: bitnamilegacy/postgresql
+  tag: 17.6.0-debian-12-r4
+  debug: false
+
+primary:
+  extendedConfiguration: |
+    max_connections=1000
+    wal_level=logical
+    max_wal_senders=20
+    max_replication_slots=10
+  resources:
+    limits: {}
+    #   cpu: 250m
+    #   memory: 1Gi
+    requests:
+      cpu: 100m
+      memory: 512Mi
+  persistence:
+    size: 64Gi
+    storageClass: "longhorn"
+
+audit:
+  logHostname: true
+  logConnections: true
+  logDisconnections: true
+  pgAuditLog: ""
+  pgAuditLogCatalog: "off"
+  clientMinMessages: error
+  logLinePrefix: ""
+  logTimezone: ""
+

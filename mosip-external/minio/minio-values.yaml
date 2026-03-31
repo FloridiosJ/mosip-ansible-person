@@ -1,0 +1,14 @@
+persistence:
+  enabled: true
+  storageClass: "longhorn"
+  size: 32Gi
+
+image:
+  registry: docker.io
+  repository: bitnamilegacy/minio
+  tag: 2022.2.7
+
+clientImage:
+  registry: docker.io
+  repository: bitnamilegacy/minio-client
+  tag: 2022.2.7

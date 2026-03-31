@@ -1,0 +1,9 @@
+apiVersion: kubelet.config.k8s.io/v1beta1
+kind: KubeletConfiguration
+cgroupDriver: "systemd"
+evictionHard:
+  "memory.available": "512Mi"
+  "nodefs.available": "10%"
+  "nodefs.inodesFree": "5%"
+  "imagefs.available": "15%"
+  "imagefs.inodesFree": "5%"

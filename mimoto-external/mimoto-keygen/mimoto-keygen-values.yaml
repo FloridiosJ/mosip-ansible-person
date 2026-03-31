@@ -1,0 +1,28 @@
+extraEnvVars:
+  - name: DB_DBUSER_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: db-common-secrets
+        key: db-dbuser-password
+  - name: MOSIP_MIMOTO_DATABASE_HOSTNAME
+    value: postgres-postresql.postgres
+  - name: MOSIP_MIMOTO_DATABASE_PORT
+    value: "5432"
+
+springConfigNameEnv: "mimoto"
+
+persistence:
+  enabled: true
+  size: "200M"
+  mountDir: "/home/mosip/encryption"
+  pvc_claim_name: "mimoto-keygen-keymanager"
+
+volumePermissions:
+  enabled: true
+
+keysDir: "/home/mosip/encryption"
+
+keyStore:
+  fileName: "encryptionkeystore.p12"
+
+skipIfFileExists: true

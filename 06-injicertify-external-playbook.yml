@@ -1,0 +1,173 @@
+- name: Installer les dépendances de INJI Certify
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "esignet-main"
+    mosip_cluster_name: "mosip-main"
+    mosip_ingress_host: "m-master"
+    mosip_ingress_ip: "{{ hostvars[mosip_ingress_host]['wg_address'] }}"
+    helm_wait_timeout: 15m
+  vars_files:
+    - vars/global-vars.yml
+    - vars/06-injicertify-external-vars.yml
+    - vars/06-injicertify-external-secret.yml
+
+  tasks:
+    - name: Transférer le répertoire injicertify-external
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/injicertify-external/"
+        dest: "{{ home_path }}/injicertify-external/"
+        recursive: true
+
+    - name: Copier le ConfigMap GLOBAL INJI
+      template:
+        src: "{{ playbook_dir }}/injicertify-external/common/inji-stack-configMap.yaml.j2"
+        dest: "{{ home_path }}/injicertify-external/common/inji-stack-configMap.yaml"
+    
+    - name: Déployer le ConfigMap GLOBAL INJI
+      ansible.builtin.shell: |
+        set -e
+        kubectl --context {{ cluster_name }} -n default apply -f inji-stack-configMap.yaml
+        kubectl --context {{ cluster_name }} -n config-server apply -f inji-stack-configMap.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/injicertify-external/common"
+
+    - name: Initialiser le Namespace Conf Secrets
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: conf-secrets
+    
+    - name: Copier le Secret depuis le cluster MOSIP
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: conf-secrets-various
+        src_namespace: conf-secrets
+        src_cluster_name: "{{ mosip_cluster_name | default('mosip-main') }}"
+        dst_namespace: conf-secrets
+        dst_cluster_name: "{{ cluster_name }}"
+
+    - name: Initialiser le ConfigMap REDIS pour Config Server
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} create configmap redis-config \
+          --from-literal=redis-host="redis-master-0.redis-headless.redis.svc.cluster.local" \
+          --from-literal=redis-port="6379" \
+          -n config-server --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+    
+    - name: Copier le mot de passe REDIS pour Config Server
+      ansible.builtin.shell: |
+        set -e
+        REDIS_PASSWORD=$(kubectl --context {{ cluster_name }} get secret redis -n redis -o jsonpath='{.data.redis-password}' | base64 -d)
+        if [ -z "$REDIS_PASSWORD" ]; then echo "Error: Could not get redis-password key in redis/redis secret from {{ cluster_name }}"; exit 1; fi
+        kubectl --context {{ cluster_name }} create secret generic redis --from-literal=redis-password="$REDIS_PASSWORD" -n config-server --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+    
+    - name: Initialiser la valeur de la clé MISP INJI Certify pour Config Server
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} create secret generic certify-misp-onboarder-key \
+          --from-literal=certify-misp-key="{{ injicertify_misp_key }}" \
+          -n config-server --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+    
+    - name: Mettre à jour Keycloak Client Secret pour Config Server
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: keycloak-client-secrets
+        src_namespace: keycloak
+        src_cluster_name: "{{ mosip_cluster_name | default('mosip-main') }}"
+        dst_namespace: config-server
+        dst_cluster_name: "{{ cluster_name }}"
+
+    - name: Initialiser le Namespace inji-certify
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: inji-certify
+        istio_injection: enabled
+    
+    - name: Initialiser le Namespace SoftHSM
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: softhsm
+        istio_injection: enabled
+    
+    - name: Installer SoftHSM pour INJI Certify
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status softhsm-certify -n softhsm 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "SoftHSM for INJI Certify already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install -n softhsm softhsm-certify mosip/softhsm \
+          --version {{ injicertify_softhsm.version }} -f softhsm-values.yaml --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/injicertify-external/softhsm"
+    
+    - name: Copier le Secret SoftHSM pour Config Server
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: softhsm-certify
+        src_namespace: softhsm
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: config-server
+        dst_cluster_name: "{{ cluster_name }}"
+
+    - name: Appliquer les nouvelles configurations pour Config Server
+      ansible.builtin.shell: |
+        set -e
+        kubectl -n config-server set env --keys=injicertify-mosipid-host --from configmap/inji-stack-config deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_MOSIP_
+        kubectl -n config-server set env --keys=mosipid-identity-esignet-host --from configmap/inji-stack-config deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl -n config-server set env --keys=mosip-api-cre-internal-host --from configmap/inji-stack-config deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl -n config-server set env --keys=redis-host --from configmap/redis-config deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl -n config-server set env --keys=redis-port --from configmap/redis-config deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+
+        kubectl -n config-server set env --keys=certify-misp-key --from secret/certify-misp-onboarder-key deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_MOSIP_
+        kubectl -n config-server set env --keys=mosip_ida_client_secret --from secret/keycloak-client-secrets deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl -n config-server set env --keys=redis-password --from secret/redis deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+
+        kubectl -n config-server set env --keys=security-pin --from secret/softhsm-certify deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_SOFTHSM_CERTIFY_
+      args:
+        executable: /bin/bash
+    
+    - name: Attendre le redémarrage de Config Server
+      ansible.builtin.shell: |
+        kubectl -n config-server get deploy -o name | xargs -n1 -t kubectl -n config-server rollout status --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+
+    - name: Copier le Secret depuis Postgres
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: postgres-postgresql
+        src_namespace: postgres
+        src_cluster_name: "{{ cluster_name | default('esignet-main') }}"
+        dst_namespace: inji-certify
+        dst_cluster_name: "{{ cluster_name | default('esignet-main') }}"
+
+    - name: Initialiser Postgres si nécessaire
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        DB_USER_PASSWORD=$( kubectl -n postgres get secrets db-common-secrets -o jsonpath={.data.db-dbuser-password} | base64 -d )
+        if helm status -n inji-certify postgres-init-certify 2>/dev/null | grep "STATUS: deployed"; then
+          echo "Postgres already initialized"
+          exit 0
+        fi
+        helm -n inji-certify delete postgres-init-certify || true
+        helm -n inji-certify install postgres-init-certify mosip/postgres-init \
+          --version 0.0.1-develop \
+          -f postgres-init-values.yaml \
+          --set dbUserPasswords.dbuserPassword="$DB_USER_PASSWORD" \
+          --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/injicertify-external/postgres"

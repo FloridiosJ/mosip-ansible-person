@@ -1,0 +1,20 @@
+# KEYCLOAK
+keycloak_hostname: "iam-observation.{{ mosip_installation_domain }}"
+
+# RANCHER UI
+rancher_ui_hostname: "rancher.{{ mosip_installation_domain }}"
+
+# GRAFANA
+grafana_hostname: "grafana.{{ mosip_installation_domain }}"
+
+# LOKI
+loki:
+  hostname: "loki.{{ mosip_installation_domain }}"
+  logs_retention_period: 120h
+  logs_storage_size: 128Gi
+  auth_username: SECRET
+  auth_password: SECRET
+  minio_root_user: SECRET
+  minio_root_password: SECRET
+  minio_logs_accesskey: SECRET
+  minio_logs_secretkey: SECRET

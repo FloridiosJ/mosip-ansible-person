@@ -1,0 +1,155 @@
+# ENV
+env_name: "sandbox"
+
+is_local_domain: true
+
+# GLOBAL CONFIGMAP
+mosip_installation_name: sandbox
+mosip_version: "1.2.0.1"
+mosip_installation_domain: "mosip.local"
+esignet_host: "esignet.{{ mosip_installation_domain }}"
+esignet_kafka_host: "esignet-kafka.{{ mosip_installation_domain }}"
+esignet_postgres_host: "esignet-postgres.{{ mosip_installation_domain }}"
+injiverify_host: "injiverify.{{ mosip_installation_domain }}"
+injicertify_host: "injicertify.{{ mosip_installation_domain }}"
+injiweb_host: "injiweb.{{ mosip_installation_domain }}"
+mosip_activemq_host: "activemq.{{ mosip_installation_domain }}"
+mosip_admin_host: "admin.{{ mosip_installation_domain }}"
+mosip_api_host: "api.{{ mosip_installation_domain }}"
+mosip_api_internal_host: "internal-api.{{ mosip_installation_domain }}"
+mosip_compliance_host: "compliance.{{ mosip_installation_domain }}"
+mosip_healthservices_host: "healthservices.{{ mosip_installation_domain }}"
+mosip_iam_external_host: "iam.{{ mosip_installation_domain }}"
+mosip_kafka_host: "kafka.{{ mosip_installation_domain }}"
+mosip_kibana_host: "kibana.{{ mosip_installation_domain }}"
+mosip_landing_host: "home.{{ mosip_installation_domain }}"
+mosip_minio_host: "minio.{{ mosip_installation_domain }}"
+mosip_pmp_host: "pmp.{{ mosip_installation_domain }}"
+mosip_postgres_host: "postgres.{{ mosip_installation_domain }}"
+mosip_prereg_host: "prereg.{{ mosip_installation_domain }}"
+mosip_regclient_host: "regclient.{{ mosip_installation_domain }}"
+mosip_resident_host: "resident.{{ mosip_installation_domain }}"
+mosip_signup_host: "signup.{{ mosip_installation_domain }}"
+mosip_smtp_host: "smtp.{{ mosip_installation_domain }}"
+
+## MISC Services
+mosip_pgadmin_host: "pgadmin.{{ mosip_installation_domain }}"
+mosip_prometheus_host: "prometheus.{{ mosip_installation_domain }}"
+
+# MOSIP MAIN Cluster Ingress
+mosip_main_ingress:
+  - name: "mosip_activemq_host"
+    host: "{{ mosip_activemq_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_admin_host"
+    host: "{{ mosip_admin_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_api_host"
+    host: "{{ mosip_api_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+
+  - name: "mosip_api_internal_host"
+    host: "{{ mosip_api_internal_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_healthservices_host"
+    host: "{{ mosip_healthservices_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_iam_external_host"
+    host: "{{ mosip_iam_external_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_kafka_host"
+    host: "{{ mosip_kafka_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_kibana_host"
+    host: "{{ mosip_kibana_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+  
+  - name: "mosip_landing_host"
+    host: "{{ mosip_landing_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_minio_host"
+    host: "{{ mosip_minio_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_pmp_host"
+    host: "{{ mosip_pmp_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_prereg_host"
+    host: "{{ mosip_prereg_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+
+  - name: "mosip_regclient_host"
+    host: "{{ mosip_regclient_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway-internal"
+    port: 80
+
+  - name: "mosip_resident_host"
+    host: "{{ mosip_resident_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+
+  - name: "mosip_signup_host"
+    host: "{{ mosip_signup_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+
+# ESIGNET MAIN Cluster Ingress
+esignet_main_ingress:
+  - name: "esignet_host"
+    host: "{{ esignet_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+  
+  - name: "injiverify_host"
+    host: "{{ injiverify_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+
+  - name: "injicertify_host"
+    host: "{{ injicertify_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80
+
+  - name: "injiweb_host"
+    host: "{{ injiweb_host }}"
+    namespace: "istio-system"
+    service: "istio-ingressgateway"
+    port: 80

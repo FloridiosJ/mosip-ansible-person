@@ -1,0 +1,122 @@
+# ===========================
+# RKE cluster configuration
+# Cluster: {{ cluster_name }}
+# ===========================
+
+cluster_name: "{{ cluster_name }}"
+
+nodes:
+{% for host in groups[cluster_name] %}
+- address: "{{ hostvars[host].ansible_host }}"
+  port: "22"
+  internal_address: ""
+  role:
+{% if loop.index0 == 0 %}
+  - controlplane
+  - etcd
+{% if schedulable_masters == 'true' %}
+  - worker
+{% endif %}
+{% else %}
+  - worker
+{% endif %}
+  hostname_override: "{{ host }}"
+  user: {{ username }}
+  docker_socket: /var/run/docker.sock
+  ssh_key_path: ~/.ssh/id_rsa
+  ssh_agent_auth: false
+  labels: {}
+  taints: []
+{% endfor %}
+
+services:
+  kube-api:
+    extra_args:
+      service-node-port-range: "80-32767"
+    service_cluster_ip_range: 10.43.0.0/16
+
+  kube-controller:
+    cluster_cidr: 10.42.0.0/16
+    service_cluster_ip_range: 10.43.0.0/16
+
+  kubelet:
+    extra_args:
+      config: /etc/kubernetes/kubeletconfig.yml
+      # runtime-cgroups: /system.slice/docker.service
+    extra_binds:
+      - "/etc/kubernetes/kubeletconfig.yml:/etc/kubernetes/kubeletconfig.yml"
+    cluster_domain: cluster.local
+    cluster_dns_server: 10.43.0.10
+    fail_swap_on: false
+
+  kubeproxy:
+    image: "quay.io/k0sproject/kube-proxy:v1.25.13-0"
+
+network:
+  plugin: none
+
+authentication:
+  strategy: x509
+
+authorization:
+  mode: rbac
+
+ssh_key_path: ~/.ssh/id_rsa
+ssh_agent_auth: false
+
+addons: ""
+addons_include: []
+
+ingress:
+  provider: none
+
+monitoring:
+  provider: ""
+
+restore:
+  restore: false
+
+ignore_docker_version: true
+
+system_images:
+  etcd: rancher/mirrored-coreos-etcd:v3.5.3
+  alpine: rancher/rke-tools:v0.1.80
+  nginx_proxy: rancher/rke-tools:v0.1.80
+  cert_downloader: rancher/rke-tools:v0.1.80
+  kubernetes_services_sidecar: rancher/rke-tools:v0.1.80
+  kubedns: rancher/mirrored-k8s-dns-kube-dns:1.17.4
+  dnsmasq: rancher/mirrored-k8s-dns-dnsmasq-nanny:1.17.4
+  kubedns_sidecar: rancher/mirrored-k8s-dns-sidecar:1.17.4
+  kubedns_autoscaler: rancher/mirrored-cluster-proportional-autoscaler:1.8.3
+  coredns: rancher/mirrored-coredns-coredns:1.8.6
+  coredns_autoscaler: rancher/mirrored-cluster-proportional-autoscaler:1.8.5
+  nodelocal: rancher/mirrored-k8s-dns-node-cache:1.21.1
+  kubernetes: rancher/hyperkube:v1.22.9-rancher1
+  flannel: rancher/mirrored-coreos-flannel:v0.15.1
+  flannel_cni: rancher/flannel-cni:v0.3.0-rancher6
+  calico_node: rancher/mirrored-calico-node:v3.21.1
+  calico_cni: rancher/mirrored-calico-cni:v3.21.1
+  calico_controllers: rancher/mirrored-calico-kube-controllers:v3.21.1
+  calico_ctl: rancher/mirrored-calico-ctl:v3.21.1
+  calico_flexvol: rancher/mirrored-calico-pod2daemon-flexvol:v3.21.1
+  canal_node: rancher/mirrored-calico-node:v3.21.1
+  canal_cni: rancher/mirrored-calico-cni:v3.21.1
+  canal_controllers: rancher/mirrored-calico-kube-controllers:v3.21.1
+  canal_flannel: rancher/mirrored-flannelcni-flannel:v0.17.0
+  canal_flexvol: rancher/mirrored-calico-pod2daemon-flexvol:v3.21.1
+  weave_node: weaveworks/weave-kube:2.8.1
+  weave_cni: weaveworks/weave-npc:2.8.1
+  pod_infra_container: rancher/mirrored-pause:3.6
+  ingress: rancher/nginx-ingress-controller:nginx-1.2.0-rancher1
+  ingress_backend: rancher/mirrored-nginx-ingress-controller-defaultbackend:1.5-rancher1
+  ingress_webhook: rancher/mirrored-ingress-nginx-kube-webhook-certgen:v1.1.1
+  metrics_server: rancher/mirrored-metrics-server:v0.5.1
+  windows_pod_infra_container: rancher/mirrored-pause:3.6
+  aci_cni_deploy_container: noiro/cnideploy:5.1.1.0.1ae238a
+  aci_host_container: noiro/aci-containers-host:5.1.1.0.1ae238a
+  aci_opflex_container: noiro/opflex:5.1.1.0.1ae238a
+  aci_mcast_container: noiro/opflex:5.1.1.0.1ae238a
+  aci_ovs_container: noiro/openvswitch:5.1.1.0.1ae238a
+  aci_controller_container: noiro/aci-containers-controller:5.1.1.0.1ae238a
+  aci_gbp_server_container: noiro/gbp-server:5.1.1.0.1ae238a
+  aci_opflex_server_container: noiro/opflex-server:5.1.1.0.1ae238a

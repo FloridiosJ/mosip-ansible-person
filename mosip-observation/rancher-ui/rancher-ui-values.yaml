@@ -1,0 +1,15 @@
+bootstrapPassword: admin
+ingress:
+  enabled: true
+  extraAnnotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    kubernetes.io/tls-acme: "true"
+    nginx.ingress.kubernetes.io/proxy-body-size: 1024m
+  includeDefaultExtraAnnotations: true
+  ingressClassName: nginx
+  tls:
+    secretName: tls-rancher-ingress
+    source: secret
+rancherImage: rancher/rancher
+replicas: 1
+tls: ingress

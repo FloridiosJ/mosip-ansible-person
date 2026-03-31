@@ -1,0 +1,161 @@
+- name: Installer eSignet avec Plugin MOSIP IDMS
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "esignet-main"
+    mosip_cluster_name: "mosip-main"
+    esignet_ingress_host: "e-master"
+    esignet_ingress_ip: "{{ hostvars[esignet_ingress_host]['wg_address'] }}"
+    helm_wait_timeout: 15m
+  vars_files:
+    - vars/global-vars.yml
+    - vars/05-esignet-core-vars.yml
+    - vars/04-esignet-external-secret.yml
+
+  tasks:
+    - name: Transférer le répertoire esignet-core
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/esignet-core/"
+        dest: "{{ home_path }}/esignet-core/"
+        recursive: true
+
+    - name: Copier les ConfigMaps eSignet
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ item.src_cluster_name | default(cluster_name) }}"
+        dst_namespace: esignet
+        dst_cluster_name: esignet-main
+      loop: "{{ esignet_with_plugins.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: Copier les Secrets eSignet
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ item.src_cluster_name | default(cluster_name) }}"
+        dst_namespace: esignet
+        dst_cluster_name: esignet-main
+      loop: "{{ esignet_with_plugins.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: Vérifier l'activation du Captcha
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} \
+          get secret esignet-captcha -n esignet >/dev/null 2>&1
+      register: captcha_check
+      changed_when: false
+      failed_when: false
+    
+    - name: Initialiser les valeurs du release eSignet
+      template:
+        src: "{{ playbook_dir }}/esignet-core/esignet-with-plugins/esignet-with-plugins-values.yaml.j2"
+        dest: "{{ home_path }}/esignet-core/esignet-with-plugins/esignet-with-plugins-values.yaml"
+    
+    - name: Installer eSignet avec Plugin MOSIP IDMS
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm upgrade --install esignet mosip/esignet -n esignet \
+          --version 1.5.1-develop \
+          -f esignet-with-plugins-values.yaml \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-core/esignet-with-plugins"
+    
+    - name: Attendre que les pods soients prêts
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} -n esignet get deploy -o name | xargs -n1 -t kubectl -n esignet rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: Installer un Service NodePort pour eSignet
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} -n esignet apply -f esignet-external-service.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-core/esignet-with-plugins"
+    
+    - name: Initialiser la config ServiceEntry de eSignet
+      template:
+        src: "{{ playbook_dir }}/esignet-core/esignet-with-plugins/esignet-service-entry.yaml.j2"
+        dest: "{{ home_path }}/esignet-core/esignet-with-plugins/esignet-service-entry.yaml"
+
+    - name: Installer la config ServiceEntry dans le cluster MOSIP
+      ansible.builtin.shell: |
+        kubectl --context {{ mosip_cluster_name }} create ns esignet 2>/dev/null || true
+        kubectl --context {{ mosip_cluster_name }} -n esignet apply -f esignet-service-entry.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-core/esignet-with-plugins"
+
+    - name: Créer un service virtuel eSignet dans le cluster MOSIP
+      ansible.builtin.shell: |
+        kubectl --context {{ mosip_cluster_name }} -n esignet apply -f esignet-virtual-service.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-core/esignet-with-plugins"
+    
+    - name: Copier les ConfigMap pour MISP Partner Onboarder
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ item.src_cluster_name | default(cluster_name) }}"
+        dst_namespace: esignet
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ esignet_partner_onboarder.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.src_cluster_name | default(cluster_name) }}/{{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: Copier les Secrets pour MISP Partner Onboarder
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ item.src_cluster_name | default(cluster_name) }}"
+        dst_namespace: esignet
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ esignet_partner_onboarder.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.src_cluster_name | default(cluster_name) }}/{{ item.namespace }} - Secret: {{ item.name }}"
+
+    - name: Copier les valeurs pour MISP Partner Onboarder
+      template:
+        src: "{{ playbook_dir }}/esignet-core/partner-onboarder/partner-onboarder-values.yaml.j2"
+        dest: "{{ home_path }}/esignet-core/partner-onboarder/partner-onboarder-values.yaml"
+    
+    - name: Lancer l'onboarding du Partenaire MISP si nécessaire
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n esignet esignet-misp-onboarder 2>/dev/null | grep "STATUS: deployed"; then
+          echo "eSignet MISP Partner Onboarder already initialized"
+          exit 0
+        fi
+        helm -n esignet delete esignet-misp-onboarder 2>/dev/null || true
+        helm -n esignet install esignet-misp-onboarder mosip/partner-onboarder \
+          --version 0.0.1-develop \
+          -f partner-onboarder-values.yaml \
+          --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/esignet-core/partner-onboarder"
+    
+    - name: Redémarrer les pods eSignet pour appliquer les changements
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} -n esignet rollout restart deploy/esignet
+        kubectl --context {{ cluster_name }} -n esignet get deploy -o name | \
+          xargs -n1 -t kubectl --context {{ cluster_name }} -n esignet rollout status --timeout={{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash

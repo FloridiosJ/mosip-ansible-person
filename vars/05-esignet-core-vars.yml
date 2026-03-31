@@ -1,0 +1,40 @@
+esignet_with_plugins:
+  copy_configmaps:
+    - name: esignet-global
+      namespace: esignet
+    - name: esignet-softhsm-share
+      namespace: softhsm
+    - name: postgres-config
+      namespace: postgres
+    - name: redis-config
+      namespace: redis
+    - name: keycloak-host
+      namespace: config-server
+    - name: config-server-share
+      namespace: config-server
+  copy_secrets:
+    - name: esignet-softhsm
+      namespace: softhsm
+    - name: redis
+      namespace: redis
+    - name: keycloak-client-secrets
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: db-common-secrets
+      namespace: config-server
+    
+esignet_partner_onboarder:
+  copy_configmaps:
+    - name: keycloak-env-vars
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: keycloak-host
+      namespace: keycloak
+      src_cluster_name: mosip-main
+  copy_secrets:
+    - name: keycloak
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: keycloak-client-secrets
+      namespace: keycloak
+      src_cluster_name: mosip-main

@@ -1,0 +1,234 @@
+additionalResources:
+  javaOpts: -Xms1500M -Xmx1500M
+affinity: {}
+args: []
+clusterDomain: cluster.local
+command: []
+common:
+  exampleValue: common-chart
+  global: {}
+commonAnnotations: {}
+commonLabels:
+  app.kubernetes.io/component: mosip
+containerSecurityContext:
+  enabled: false
+  runAsNonRoot: true
+  runAsUser: mosip
+customLivenessProbe: {}
+customReadinessProbe: {}
+enable_insecure: true
+extraDeploy: []
+extraEnvVars: |
+  - name: DB_DBUSER_PASSWORD
+    valueFrom:
+      secretKeyRef:
+        name: db-common-secrets
+        key: db-dbuser-password
+extraEnvVarsCM:
+- inji-stack-config
+- config-server-share
+- artifactory-share
+- softhsm-certify-share
+extraEnvVarsSecret: []
+extraVolumeMounts: []
+extraVolumes: []
+hostAliases: []
+image:
+  pullPolicy: Always
+  registry: docker.io
+  repository: mosipid/inji-certify-with-plugins
+  tag: 0.13.0
+initContainers:
+- command:
+  - /bin/bash
+  - -c
+  - |
+      if [ "$ENABLE_INSECURE" = "true" ]; then 
+        # Get the host from environment variable
+        HOST=$(env | grep "^api-internal-host=" | cut -d'=' -f2)
+        
+        # Check if HOST is empty
+        if [ -z "$HOST" ]; then 
+          echo "ERROR: api-internal-host environment variable is not set or empty"
+          exit 1
+        fi
+        
+        echo "Processing certificate for host: $HOST"
+        
+        # Download the certificate properly
+        echo "Downloading certificate from $HOST:443..."
+        
+        # Use openssl to get the certificate with proper timeout
+        echo | openssl s_client -servername "$HOST" -connect "$HOST":443 -showcerts 2>/dev/null | \
+          sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' > "/tmp/$HOST.cer"
+        
+        # Check if certificate was downloaded
+        if [ ! -s "/tmp/$HOST.cer" ]; then
+          echo "ERROR: Failed to download certificate from $HOST"
+          exit 1
+        fi
+        
+        echo "Certificate downloaded successfully"
+        
+        # Import the certificate
+        KEYSTORE="$JAVA_HOME/lib/security/cacerts"
+        
+        # Delete existing alias if it exists (ignore error if it doesn't)
+        /usr/local/openjdk-11/bin/keytool -delete -alias "$HOST" -keystore "$KEYSTORE" -storepass changeit 2>/dev/null || true
+        
+        # Import the new certificate
+        echo "Importing certificate for $HOST..."
+        if /usr/local/openjdk-11/bin/keytool -trustcacerts -keystore "$KEYSTORE" -storepass changeit -noprompt -importcert -alias "$HOST" -file "/tmp/$HOST.cer"; then
+          echo "Successfully imported certificate for $HOST"
+          # Copy the updated keystore to the mounted volume
+          cp "$KEYSTORE" /cacerts/
+        else
+          echo "ERROR: Failed to import certificate for $HOST"
+          exit 1
+        fi
+      else
+        echo "ENABLE_INSECURE is not true, skipping certificate import"
+        # Still need to provide a keystore file
+        cp "$JAVA_HOME/lib/security/cacerts" /cacerts/ 2>/dev/null || touch /cacerts/empty
+      fi
+  env:
+  - name: ENABLE_INSECURE
+    value: "true"
+  envFrom:
+  - configMapRef:
+      name: inji-stack-config
+  image: docker.io/openjdk:11.0.11-jre
+  imagePullPolicy: Always
+  name: cacerts
+  resources: {}
+  securityContext:
+    runAsUser: 0
+  terminationMessagePath: /dev/termination-log
+  terminationMessagePolicy: File
+  volumeMounts:
+  - mountPath: /cacerts
+    name: cacerts
+installHSMPlugin: "true"
+istio:
+  enabled: true
+  gateways:
+  - name: inji-certify-gateway
+    port: 80
+    portName: http
+    protocol: HTTP
+  hosts:
+  - replace.me
+  ingressController:
+    name: ingressgateway
+  uriMatches:
+  - matchType: exact
+    port: 80
+    rewriteUri: /v1/certify/issuance/.well-known/openid-credential-issuer
+    uri: /.well-known/openid-credential-issuer
+  - matchType: exact
+    port: 80
+    rewriteUri: /v1/certify/issuance/.well-known/did.json
+    uri: /.well-known/did.json
+  - matchType: prefix
+    port: 80
+    uri: /
+lifecycleHooks: {}
+livenessProbe:
+  enabled: true
+  failureThreshold: 6
+  httpGet:
+    path: /v1/certify/actuator/health
+    port: 8090
+  initialDelaySeconds: 20
+  periodSeconds: 10
+  successThreshold: 1
+  timeoutSeconds: 5
+metrics:
+  enabled: true
+  endpointPath: /v1/inji-certify/actuator/prometheus
+  podAnnotations:
+    prometheus.io/scrape: "true"
+  prometheusRule:
+    additionalLabels: {}
+    enabled: false
+    namespace: ""
+    rules: []
+  serviceMonitor:
+    additionalLabels: {}
+    enabled: true
+    honorLabels: false
+    interval: 10s
+nodeAffinityPreset:
+  key: ""
+  type: ""
+  values: []
+nodeSelector: {}
+persistence:
+  accessModes:
+  - ReadWriteMany
+  enabled: false
+  mountDir: /home/mosip/config/
+  size: 10M
+  volume_name: config
+podAffinityPreset: ""
+podAnnotations: {}
+podAntiAffinityPreset: soft
+podLabels: {}
+podSecurityContext:
+  enabled: false
+  fsGroup: 1001
+rbac:
+  create: true
+readinessProbe:
+  enabled: true
+  failureThreshold: 6
+  httpGet:
+    path: /v1/certify/actuator/health
+    port: 8090
+  initialDelaySeconds: 0
+  periodSeconds: 10
+  successThreshold: 1
+  timeoutSeconds: 5
+replicaCount: 1
+resources:
+  limits:
+    cpu: 500m
+    memory: 2250Mi
+  requests:
+    cpu: 100m
+    memory: 1500Mi
+service:
+  externalTrafficPolicy: Cluster
+  nodePorts:
+    http: ""
+    https: ""
+  port: 80
+  type: ClusterIP
+serviceAccount:
+  create: true
+sidecars: {}
+springServicePort: 8090
+startupProbe:
+  enabled: true
+  failureThreshold: 30
+  httpGet:
+    path: /v1/certify/actuator/health
+    port: 8090
+  initialDelaySeconds: 0
+  periodSeconds: 10
+  successThreshold: 1
+  timeoutSeconds: 5
+tolerations: []
+updateStrategy:
+  type: RollingUpdate
+volumePermissions:
+  enabled: false
+  image:
+    pullPolicy: Always
+    pullSecrets: []
+    registry: docker.io
+    repository: mosipid/os-shell
+    tag: 12-debian-12-r46
+  resources:
+    limits: {}
+    requests: {}

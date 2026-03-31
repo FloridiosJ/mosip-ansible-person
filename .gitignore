@@ -1,0 +1,7 @@
+.ansible_vault_pass
+hosts.ini
+vars/02-mosip-external-secret.yml
+vars/03-mosip-core-secret.yml
+vars/04-esignet-external-secret.yml
+vars/05-esignet-core-secret.yml
+99-remove-all-containers.yml

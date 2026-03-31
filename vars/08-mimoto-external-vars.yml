@@ -1,0 +1,43 @@
+mimoto_partner_onboarder:
+  copy_configmaps:
+    - name: inji-stack-config
+      namespace: default
+    - name: global
+      namespace: default
+      src_cluster_name: mosip-main
+    - name: keycloak-env-vars
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: keycloak-host
+      namespace: keycloak
+      src_cluster_name: mosip-main
+  copy_secrets:
+    - name: keycloak
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: keycloak-client-secrets
+      namespace: keycloak
+      src_cluster_name: mosip-main
+  copy_secrets_to_config_server:
+    - name: mimoto-oidc-keystore-password
+      namespace: injiweb
+    - name: mimoto-wallet-binding-partner-api-key
+      namespace: injiweb
+    - name: mimoto-oidc-partner-clientid
+      namespace: injiweb
+
+mimoto:
+  copy_configmaps:
+    - name: inji-stack-config
+      namespace: default
+    - name: artifactory-share
+      namespace: artifactory
+    - name: config-server-share
+      namespace: config-server
+    - name: redis-config
+      namespace: redis
+  copy_secrets:
+    - name: redis
+      namespace: redis
+    - name: db-common-secrets
+      namespace: postgres

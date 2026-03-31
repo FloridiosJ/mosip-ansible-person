@@ -1,0 +1,224 @@
+pluginNameEnv: mosip-identity-plugin.jar
+metrics.serviceMonitor.enabled: true
+extraEnvVars:
+- name: KEYCLOAK_EXTERNAL_URL
+  valueFrom:
+    configMapKeyRef:
+      key: keycloak-external-url
+      name: keycloak-host
+- name: REDIS_HOST
+  valueFrom:
+    configMapKeyRef:
+      key: redis-host
+      name: redis-config
+- name: REDIS_PORT
+  valueFrom:
+    configMapKeyRef:
+      key: redis-port
+      name: redis-config
+- name: REDIS_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      key: redis-password
+      name: redis
+- name: DATABASE_HOST
+  valueFrom:
+    configMapKeyRef:
+      key: database-host
+      name: postgres-config
+- name: DATABASE_PORT
+  valueFrom:
+    configMapKeyRef:
+      key: database-port
+      name: postgres-config
+- name: DATABASE_NAME
+  valueFrom:
+    configMapKeyRef:
+      key: database-name
+      name: postgres-config
+- name: DATABASE_USERNAME
+  valueFrom:
+    configMapKeyRef:
+      key: database-username
+      name: postgres-config
+- name: DB_DBUSER_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      key: db-dbuser-password
+      name: db-common-secrets
+- name: SOFTHSM_ESIGNET_SECURITY_PIN
+  valueFrom:
+    secretKeyRef:
+      key: security-pin
+      name: esignet-softhsm
+- name: MOSIP_ESIGNET_HOST
+  valueFrom:
+    configMapKeyRef:
+      key: mosip-esignet-host
+      name: esignet-global
+- name: MOSIP_SIGNUP_HOST
+  valueFrom:
+    configMapKeyRef:
+      key: mosip-signup-host
+      name: esignet-global
+- name: MOSIP_IDA_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      key: mosip_ida_client_secret
+      name: keycloak-client-secrets
+- name: MOSIP_ESIGNET_MISP_KEY
+  valueFrom:
+    secretKeyRef:
+      key: mosip-esignet-misp-key
+      name: esignet-misp-onboarder-key
+extraEnvVarsCM:
+- esignet-softhsm-share
+- config-server-share
+extraEnvVarsAdditional:
+- name: SPRING_SECURITY_OAUTH2_RESOURCESERVER_JWT_ISSUER_URI
+  value: https://{{ mosip_iam_external_host }}/auth/realms/mosip
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_CERT_URL
+  value: https://{{ mosip_api_host }}/mosip-certs/ida-partner.cer
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_KYC-AUTH-URL
+  value: https://{{ mosip_api_internal_host }}/idauthentication/v1/kyc-auth/delegated/${mosip.esignet.authenticator.ida.misp-license-key}/
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_KYC-EXCHANGE-URL
+  value: https://{{ mosip_api_internal_host }}/idauthentication/v1/kyc-exchange/delegated/${mosip.esignet.authenticator.ida.misp-license-key}/
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_SEND-OTP-URL
+  value: https://{{ mosip_api_internal_host }}/idauthentication/v1/otp/${mosip.esignet.authenticator.ida.misp-license-key}/
+- name: MOSIP_ESIGNET_BINDER_IDA_KEY-BINDING-URL
+  value: https://{{ mosip_api_internal_host }}/idauthentication/v1/identity-key-binding/delegated/${mosip.esignet.authenticator.ida.misp-license-key}/
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_GET-CERTIFICATES-URL
+  value: https://{{ mosip_api_internal_host }}/idauthentication/v1/internal/getAllCertificates
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_AUTH-TOKEN-URL
+  value: https://{{ mosip_api_internal_host }}/v1/authmanager/authenticate/clientidsecretkey
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_AUDIT-MANAGER-URL
+  value: https://{{ mosip_api_internal_host }}/v1/auditmanager/audits
+- name: MOSIP_ESIGNET_AUTHENTICATOR_IDA_OTP-CHANNELS
+  value: email,phone
+{% if captcha_check.rc == 0 %}
+- name: MOSIP_ESIGNET_CAPTCHA_REQUIRED
+  value: "send-otp,pwd,kbi,binding-otp"
+- name: MOSIP_ESIGNET_CAPTCHA_SITE-KEY
+  value: "{{ esignet_captcha.key }}"
+{% else %}
+- name: MOSIP_ESIGNET_CAPTCHA_REQUIRED
+  value: ""
+- name: MOSIP_ESIGNET_CAPTCHA_SITE-KEY
+  value: ""
+{% endif %}
+metrics:
+  serviceMonitor:
+    enabled: true
+pluginNameEnv: mosip-identity-plugin.jar
+enable_insecure: true
+initContainers:
+- command:
+  - /bin/bash
+  - -c
+  - |
+      if [ "$ENABLE_INSECURE" = "true" ]; then 
+        # Get the installation domain from environment variable
+        INSTALLATION_DOMAIN=$(env | grep "^installation-domain=" | cut -d'=' -f2)
+        
+        # Check if INSTALLATION_DOMAIN is set
+        if [ -z "$INSTALLATION_DOMAIN" ]; then 
+          echo "ERROR: installation-domain environment variable is not set or empty"
+          exit 1
+        fi
+        
+        echo "Installation domain: $INSTALLATION_DOMAIN"
+        
+        # Find all environment variables that end with the installation domain
+        # This gets all env vars where the value ends with .$INSTALLATION_DOMAIN
+        HOSTS=$(env | grep -E "^[^=]+=.*\.${INSTALLATION_DOMAIN}$" | cut -d'=' -f2 | sort -u)
+        
+        # Check if any hosts were found
+        if [ -z "$HOSTS" ]; then 
+          echo "WARNING: No hosts found with suffix .$INSTALLATION_DOMAIN"
+          # Still need to provide a keystore file
+          cp "$JAVA_HOME/lib/security/cacerts" /cacerts/ 2>/dev/null || touch /cacerts/empty
+          exit 0
+        fi
+        
+        echo "Found hosts to process:"
+        echo "$HOSTS"
+        echo ""
+        
+        KEYSTORE="$JAVA_HOME/lib/security/cacerts"
+        
+        # Process each unique host
+        for HOST in $HOSTS; do
+          echo "========================================="
+          echo "Processing certificate for host: $HOST"
+          echo "========================================="
+          
+          # Download the certificate properly
+          echo "Downloading certificate from $HOST:443..."
+          
+          # Use openssl to get the certificate with proper timeout
+          echo | openssl s_client -servername "$HOST" -connect "$HOST":443 -showcerts 2>/dev/null | \
+            sed -n '/-BEGIN CERTIFICATE-/,/-END CERTIFICATE-/p' > "/tmp/$HOST.cer"
+          
+          # Check if certificate was downloaded
+          if [ ! -s "/tmp/$HOST.cer" ]; then
+            echo "ERROR: Failed to download certificate from $HOST"
+            echo "Continuing with next host..."
+            continue
+          fi
+          
+          echo "Certificate downloaded successfully (size: $(wc -c < "/tmp/$HOST.cer") bytes)"
+          
+          # Delete existing alias if it exists (ignore error if it doesn't)
+          /usr/local/openjdk-11/bin/keytool -delete -alias "$HOST" -keystore "$KEYSTORE" -storepass changeit 2>/dev/null || true
+          
+          # Import the new certificate
+          echo "Importing certificate for $HOST..."
+          if /usr/local/openjdk-11/bin/keytool -trustcacerts -keystore "$KEYSTORE" -storepass changeit -noprompt -importcert -alias "$HOST" -file "/tmp/$HOST.cer"; then
+            echo "Successfully imported certificate for $HOST"
+          else
+            echo "ERROR: Failed to import certificate for $HOST"
+            echo "Continuing with next host..."
+            continue
+          fi
+          
+          # Clean up temp file
+          rm -f "/tmp/$HOST.cer"
+          echo ""
+        done
+        
+        # Verify imports and copy the updated keystore to the mounted volume
+        echo "========================================="
+        echo "Verifying imported certificates..."
+        for HOST in $HOSTS; do
+          if /usr/local/openjdk-11/bin/keytool -list -keystore "$KEYSTORE" -storepass changeit -alias "$HOST" 2>/dev/null; then
+            echo "✓ Certificate for $HOST verified in keystore"
+          else
+            echo "✗ Certificate for $HOST NOT found in keystore"
+          fi
+        done
+        
+        # Copy the updated keystore to the mounted volume
+        cp "$KEYSTORE" /cacerts/
+        echo "Keystore copied to /cacerts/"
+      else
+        echo "ENABLE_INSECURE is not true, skipping certificate import"
+        # Still need to provide a keystore file
+        cp "$JAVA_HOME/lib/security/cacerts" /cacerts/ 2>/dev/null || touch /cacerts/empty
+      fi
+  env:
+  - name: ENABLE_INSECURE
+    value: "true"
+  envFrom:
+  - configMapRef:
+      name: esignet-global
+  image: docker.io/openjdk:11.0.16-jdk
+  imagePullPolicy: Always
+  name: cacerts
+  resources: {}
+  securityContext:
+    runAsUser: 0
+  terminationMessagePath: /dev/termination-log
+  terminationMessagePolicy: File
+  volumeMounts:
+  - mountPath: /cacerts
+    name: cacerts

@@ -1,0 +1,18 @@
+apiVersion: networking.istio.io/v1alpha3
+kind: ServiceEntry
+metadata:
+  name: esignet-external-backend
+  namespace: esignet
+spec:
+  hosts:
+  - esignet-backend.external.svc
+  location: MESH_EXTERNAL
+  resolution: STATIC
+  ports:
+  - name: http
+    number: 13512
+    protocol: HTTP
+  endpoints:
+  - address: {{ esignet_ingress_ip }}
+    ports:
+      http: 13512

@@ -1,0 +1,37 @@
+# VARIABLES
+# tool_name -> CLI tool to install
+# tool_version -> Version of the tool
+# download_url -> tool direct download URL
+# download_type -> either 'binary' or 'tarball'
+# binary_location -> the binary location after extraction
+# bin_checksum -> sha256 checksum of the binary file
+# tar_checksum -> sha256 checksum of the tarball file / ignore if 'download_type' is 'binary'
+# home_path -> home parth of the user with 'Downloads' directory
+
+- name: Installation de l'outil
+  ansible.builtin.shell: |
+    set -e
+    if which {{ tool_name }} >/dev/null 2>&1; then
+      if sha256sum $(which {{ tool_name }}) | grep "{{ bin_checksum }}" >/dev/null 2>&1; then 
+        echo "{{ tool_name }} {{ tool_version }} already installed"; exit 0
+      else
+        echo "Unexpected {{ tool_name }} binary found, deleting" 
+        rm -f $(which {{ tool_name }})
+      fi
+    fi
+    curl -fsSLO "{{ download_url }}"
+    {% if download_type == 'tarball' %}
+    sha256sum {{ download_url | basename }} | grep "{{ tar_checksum  | default('') }}"
+    tar -xzf {{ download_url | basename }}
+    {% elif download_type == 'binary' %}
+    sha256sum {{ download_url | basename }} | grep "{{ bin_checksum }}"
+    {% else %}
+    echo "Unsupported download type: {{ download_type }}, use either 'binary' or 'tarball'"; exit 1
+    {% endif %}
+    mv {{ binary_location }} /usr/local/bin/{{ tool_name }} && chmod +x /usr/local/bin/{{ tool_name }}
+  args:
+    executable: /bin/bash
+    chdir: "{{ home_path }}/Downloads"
+
+- debug:
+    msg: "{{ tool_name }} {{ tool_version }} installed successfully"

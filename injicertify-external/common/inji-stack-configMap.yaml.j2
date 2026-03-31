@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: inji-stack-config
+data:
+  inji-version: develop
+  installation-domain: {{ mosip_installation_domain }}
+  api-host: {{ mosip_api_host }}
+  api-internal-host: {{ mosip_api_internal_host }}
+  esignet-insurance-host: {{ esignet_host }}
+  esignet-mock-host: {{ esignet_host }}
+  iam-external-host: {{ mosip_iam_external_host }}
+  inji-postgres-host: postgres-postgresql.postgres
+  injicertify-host: {{ injicertify_host }}
+  injicertify-mosipid-host: {{ injicertify_host }}
+  injiverify-host: {{ injiverify_host }}
+  injiweb-host: {{ injiweb_host }}
+  minio-host: {{ mosip_ingress_ip }}
+  mosip-api-cre-internal-host: {{ mosip_api_internal_host }}
+  mosipid-identity-esignet-host: {{ esignet_host }}

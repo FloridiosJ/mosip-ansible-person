@@ -1,0 +1,47 @@
+# KEYCLOAK
+keycloak:
+  smtp:
+    host: smtp.example.com
+    port: "587"
+    from: noreply@example.com
+    starttls: "true"
+    auth: "false"
+    ssl: "true"
+    username: "SECRET"
+    password: "SECRET"
+
+# MESSAGE GATEWAYS
+message_gw:
+  smtp:
+    host: smtp.example.com
+    port: "587"
+    user: "SECRET"
+    secret: "SECRET"
+  sms:
+    host: sms.example.com
+    port: "8080"
+    user: "SECRET"
+    key: "SECRET"
+    secret: "SECRET"
+
+# DOCKER PRIVATE REGISTRIES
+private_registries: []
+  # - name: dockerhub
+  #   server: https://index.docker.io/v1/
+  #   username: myuser
+  #   password: "{{ vault_dockerhub_password }}"
+  #   email: myuser@example.com
+
+# RECAPTCHA
+recaptcha:
+  pre_registration:
+    site_key: "SECRET"
+    secret_key: "SECRET"
+  resident_ui:
+    site_key: "SECRET"
+    secret_key: "SECRET"
+
+# PGADMIN
+pgadmin:
+  email: admin@example.com
+  password: "SECRET"

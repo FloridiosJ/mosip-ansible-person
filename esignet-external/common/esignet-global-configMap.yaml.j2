@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: esignet-global
+  namespace: esignet
+data:
+  installation-domain: {{ mosip_installation_domain }}
+  mosip-version: {{ mosip_version }}
+  mosip-api-host: {{ mosip_api_host }}
+  mosip-api-internal-host: {{ mosip_api_internal_host }}
+  mosip-esignet-host: {{ esignet_host }}
+  mosip-iam-external-host: {{ mosip_iam_external_host }}
+  mosip-kafka-host: {{ esignet_kafka_host }}
+  mosip-postgres-host: {{ esignet_postgres_host }}
+  mosip-signup-host: {{ mosip_signup_host }}
+  mosip-smtp-host: {{ mosip_smtp_host }}

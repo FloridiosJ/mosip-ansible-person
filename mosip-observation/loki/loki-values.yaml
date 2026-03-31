@@ -1,0 +1,83 @@
+backend:
+  replicas: 1
+chunksCache:
+  enabled: false
+deploymentMode: SimpleScalable
+gateway:
+  ingress:
+    annotations:
+      cert-manager.io/cluster-issuer: letsencrypt-prod
+      nginx.ingress.kubernetes.io/proxy-body-size: 1024m
+      nginx.ingress.kubernetes.io/proxy-buffer-size: 16k
+      nginx.ingress.kubernetes.io/proxy-buffers-number: "8"
+      nginx.ingress.kubernetes.io/proxy-busy-buffers-size: 24k
+    basicAuth:
+      enabled: true
+      password: to.be.overriden
+      username: to.be.overriden
+    enabled: true
+    hosts:
+    - host: to.be.overriden
+      paths:
+      - path: /
+        pathType: Prefix
+    ingressClassName: nginx
+    labels: {}
+    tls:
+    - hosts:
+      - to.be.overriden
+      secretName: to.be.overriden
+loki:
+  auth_enabled: false
+  commonConfig:
+    replication_factor: 1
+  compactor:
+    compaction_interval: 10m
+    delete_request_store: s3
+    retention_delete_delay: 2h
+    retention_delete_worker_count: 50
+    retention_enabled: true
+    working_directory: /tmp/retention
+  containerSecurityContext: {}
+  ingester:
+    chunk_encoding: snappy
+  limits_config:
+    allow_structured_metadata: true
+    max_cache_freshness_per_query: 10m
+    query_timeout: 300s
+    reject_old_samples: true
+    reject_old_samples_max_age: 168h
+    retention_period: to.be.overriden #120h
+    split_queries_by_interval: 15m
+    volume_enabled: true
+  pattern_ingester:
+    enabled: true
+  querier:
+    max_concurrent: 2
+  schemaConfig:
+    configs:
+    - from: "2025-09-01"
+      index:
+        period: 24h
+        prefix: loki_index_
+      object_store: s3
+      schema: v13
+      store: tsdb
+minio:
+  enabled: true
+  persistence:
+    accessMode: ReadWriteOnce
+    annotations: {}
+    enabled: true
+    size: to.be.overriden #128Gi
+    storageClass: longhorn
+  rootPassword: to.be.overriden
+  rootUser: to.be.overriden
+  users:
+  - accessKey: to.be.overriden
+    policy: readwrite
+    secretKey: to.be.overriden
+read:
+  replicas: 1
+write:
+  replicas: 1

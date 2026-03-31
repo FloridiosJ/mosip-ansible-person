@@ -1,0 +1,22 @@
+# VARIABLES:
+# cluster_name (default: mosip-main)
+# k8s_namespace
+# istio_injection (default: enabled)
+
+- name: Initialiser le Namespace
+  ansible.builtin.shell: |
+    set -e
+    kubectl config use-context {{ cluster_name | default('mosip-main') }}
+    cat <<EOF | kubectl apply -f -
+    apiVersion: v1
+    kind: Namespace
+    metadata:
+      name: {{ k8s_namespace }}
+      labels:
+        istio-injection: {{ istio_injection | default('enabled') }}
+    EOF
+  args:
+    executable: /bin/bash
+
+- debug:
+    msg: "Namespace: {{ k8s_namespace }} @ {{ cluster_name | default('mosip-main') }}"

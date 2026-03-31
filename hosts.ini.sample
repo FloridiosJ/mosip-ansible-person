@@ -1,0 +1,41 @@
+[mosip-observation]
+; ansible hostname should start with o- to be identified as observation node
+; o-master ansible_host=192.168.88.129 wg_address=10.77.1.129
+
+
+[mosip-main]
+; ansible hostname should start with m- to be identified as main node
+; m-master ansible_host=192.168.88.201 wg_address=10.77.1.100
+; m-worker1 ansible_host=192.168.88.202 wg_address=10.77.1.101
+
+[esignet-main]
+; ansible hostname should start with e- to be identified as main node
+; e-master ansible_host=192.168.88.130 wg_address=10.77.1.130
+; e-worker1 ansible_host=192.168.88.132  wg_address=10.77.1.132
+
+[nodes:children]
+mosip-observation
+mosip-main
+esignet-main
+
+[nodes:vars]
+; Set to true if you want to schedule workloads on master nodes
+schedulable_masters=true
+
+; Wireguard server will be installed on this node (should be one of the nodes in the inventory)
+wireguard_server_ansible_host=m-master
+
+; NFS server will be installed on this node (should be one of the nodes in the inventory)
+nfs_server_ansible_host=m-master
+
+; Default ansible user
+ansible_user=root
+
+; Wireguard network CIDR
+wg_network=10.77.1.0/24
+
+; Leave on default values
+username={{ ansible_user }}
+home_path={{ '/root' if ansible_user == 'root' else '/home/' ~ ansible_user }}
+
+

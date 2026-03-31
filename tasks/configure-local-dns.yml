@@ -1,0 +1,90 @@
+# VARIABLES:
+# cluster_item -> TARGET cluster
+# mosip_cluster_name -> MOSIP Main cluster name (Default: mosip-main)
+# esignet_cluster_name -> eSignet Main cluster name (Default: esignet-main)
+
+- debug:
+    msg: "BEGIN - Cluster: {{ cluster_item }}"
+
+- name: Récupérer l'IP MOSIP Main
+  command: |
+    kubectl --context {{ mosip_cluster_name | default('mosip-main') }} get nodes \
+      --selector='node-role.kubernetes.io/controlplane=true' \
+      -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'
+  register: mosip_main_ip
+  changed_when: false
+  when: is_local_domain
+  run_once: true
+
+- name: Récupérer l'IP eSignet Main
+  command: |
+    kubectl --context {{ esignet_cluster_name | default('esignet-main') }} get nodes \
+      --selector='node-role.kubernetes.io/controlplane=true' \
+      -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'
+  register: esignet_main_ip
+  changed_when: false
+  when: is_local_domain
+  run_once: true
+
+- name: Enregistrer PGAdmin localement
+  ansible.builtin.lineinfile:
+    path: /tmp/hosts
+    line: "{{ mosip_main_ip.stdout }} {{ mosip_pgadmin_host }}"
+    regexp: ".*\\s+{{ mosip_pgadmin_host | regex_escape() }}$"
+    state: present
+  become: false
+  delegate_to: localhost
+  when:
+    - is_local_domain
+    - mosip_main_ip.stdout is defined
+
+- name: Enregistrer les noms DNS des services MOSIP localement
+  ansible.builtin.lineinfile:
+    path: /tmp/hosts
+    line: "{{ mosip_main_ip.stdout }} {{ item.host }}"
+    regexp: ".*\\s+{{ item.host | regex_escape() }}$"
+    state: present
+  become: false
+  delegate_to: localhost
+  loop: "{{ mosip_main_ingress }}"
+  loop_control:
+    label: "{{ item.host }}"
+  when:
+    - is_local_domain
+    - mosip_main_ip.stdout is defined
+
+- name: Enregistrer les noms DNS des services eSignet localement
+  ansible.builtin.lineinfile:
+    path: /tmp/hosts
+    line: "{{ esignet_main_ip.stdout }} {{ item.host }}"
+    regexp: ".*\\s+{{ item.host | regex_escape() }}$"
+    state: present
+  become: false
+  delegate_to: localhost
+  loop: "{{ esignet_main_ingress }}"
+  loop_control:
+    label: "{{ item.host }}"
+  when:
+    - is_local_domain
+    - esignet_main_ip.stdout is defined
+
+- name: Copier la configuration de Core DNS
+  template:
+    src: "{{ playbook_dir }}/rke-clusters/coredns/coredns-configmap.yaml.j2"
+    dest: "{{ home_path }}/{{ cluster_item }}/coredns-configmap.yaml"
+  when:
+    - is_local_domain
+    - mosip_main_ip.stdout is defined
+
+- name: Appliquer la configuration de Core DNS
+  ansible.builtin.shell: |
+    set -e
+    kubectl --context {{ cluster_item }} apply -f coredns-configmap.yaml
+    kubectl --context {{ cluster_item }} rollout restart deploy coredns -n kube-system
+    kubectl --context {{ cluster_item }} --timeout=5m -n kube-system rollout status deploy coredns
+  args:
+    executable: /bin/bash
+    chdir: "{{ home_path }}/{{ cluster_item }}"
+
+- debug:
+    msg: "END - Cluster: {{ cluster_item }}"

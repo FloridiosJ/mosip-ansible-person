@@ -1,0 +1,402 @@
+- name: Installer les dépendances de MOSIP
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "mosip-main"
+    helm_wait_timeout: 15m
+  vars_files:
+    - vars/global-vars.yml
+    - vars/02-mosip-external-vars.yml
+    - vars/02-mosip-external-secret.yml
+
+  tasks:
+    - name: Transférer le répertoire mosip-external
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/mosip-external/"
+        dest: "{{ home_path }}/mosip-external/"
+        recursive: true
+
+    - name: Copier le ConfigMap GLOBAL
+      template:
+        src: "{{ playbook_dir }}/mosip-external/common/mosip-global-configMap.yaml.j2"
+        dest: "{{ home_path }}/mosip-external/common/mosip-global-configMap.yaml"
+
+    - name: Déployer le ConfigMap GLOBAL
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl apply -f mosip-global-configMap.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/common"
+
+    - name: Initialiser les dépôts Helm
+      ansible.builtin.shell: |
+        helm repo add bitnami https://charts.bitnami.com/bitnami
+        helm repo add mosip https://mosip.github.io/mosip-helm
+        helm repo add wiremind https://wiremind.github.io/wiremind-helm-charts
+        helm repo add kafka-ui https://provectus.github.io/kafka-ui-charts
+        helm repo add runix https://helm.runix.net
+        helm repo update
+      args:
+        executable: /bin/bash
+    
+    - name: Initialiser le Namespace Postgres
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: postgres
+
+    - name: Installer Postgres
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm upgrade --install -n postgres postgres bitnami/postgresql \
+          --version 12.11.1 -f postgres-values.yaml --wait --timeout {{ helm_wait_timeout }}
+        helm upgrade --install -n postgres istio-addons chart/istio-addons \
+          --set postgresHost={{ mosip_postgres_host }} --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/postgres"
+    
+    - name: Initialiser Postgres si nécessaire
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n postgres postgres-init 2>/dev/null | grep "STATUS: deployed"; then
+          echo "Postgres already initialized"
+          exit 0
+        fi
+        helm -n postgres delete postgres-init || true
+        helm -n postgres install postgres-init mosip/postgres-init \
+          -f postgres-init-values.yaml \
+          --version 12.0.1 --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/postgres"
+    
+    - name: Initialiser les valeurs du release PGAdmin
+      template:
+        src: "{{ playbook_dir }}/mosip-external/pgadmin/pgadmin-values.yaml.j2"
+        dest: "{{ home_path }}/mosip-external/pgadmin/pgadmin-values.yaml"
+    
+    - name: Installer PGAdmin
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n postgres pgadmin4 2>/dev/null | grep "STATUS: deployed"; then
+          echo "PGAdmin4 already installed"
+          exit 0
+        fi
+        helm -n postgres install pgadmin4 runix/pgadmin4 \
+          --set image.tag=9.10 \
+          --set env.email={{ pgadmin.email }} \
+          --set env.password={{ pgadmin.password }} \
+          -f pgadmin-values.yaml \
+          --version 1.37.0 --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/pgadmin"
+    
+    - name: Initialiser le Namespace Keycloak
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: keycloak
+        istio_injection: disabled
+
+    - name: Installer Keycloak
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm upgrade --install -n keycloak keycloak mosip/keycloak \
+          --version "7.1.18" \
+          -f keycloak-values.yaml --wait --timeout {{ helm_wait_timeout }}
+        helm upgrade --install -n keycloak istio-addons chart/istio-addons \
+          --set keycloakExternalHost={{ mosip_iam_external_host }} \
+          --set keycloakInternalHost="keycloak.keycloak" \
+          --set service=keycloak
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/keycloak"
+    
+    - name: Initialiser Keycloak si nécessaire
+      ansible.builtin.shell: |
+        set -euo pipefail
+        SMTP_AUTH_SET="--set keycloak.realms.mosip.realm_config.smtpServer.auth={{ keycloak.smtp.auth }}"
+        {% if keycloak.smtp.auth == "true" %}
+        SMTP_AUTH_SET="${SMTP_AUTH_SET} \
+          --set keycloak.realms.mosip.realm_config.smtpServer.user={{ keycloak.smtp.username }} \
+          --set keycloak.realms.mosip.realm_config.smtpServer.password={{ keycloak.smtp.password }}"
+        {% endif %}
+        if helm status -n keycloak keycloak-init 2>/dev/null | grep "STATUS: deployed"; then 
+          echo "Keycloak already initialized"
+          exit 0
+        fi
+        helm -n keycloak upgrade --install keycloak-init mosip/keycloak-init \
+          --version "12.0.1" \
+          --set keycloak.realms.mosip.realm_config.smtpServer.host="{{ keycloak.smtp.host }}" \
+          --set keycloak.realms.mosip.realm_config.smtpServer.port="{{ keycloak.smtp.port }}" \
+          --set keycloak.realms.mosip.realm_config.smtpServer.from="{{ keycloak.smtp.from }}" \
+          --set keycloak.realms.mosip.realm_config.smtpServer.starttls="{{ keycloak.smtp.starttls }}" \
+          --set keycloak.realms.mosip.realm_config.smtpServer.ssl="{{ keycloak.smtp.ssl }}" \
+          ${SMTP_AUTH_SET} \
+          --set keycloak.realms.mosip.realm_config.attributes.frontendUrl="https://{{ mosip_iam_external_host }}/auth" \
+          --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/keycloak"
+      no_log: true
+
+    - name: Initialiser le Namespace SoftHSM
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: softhsm
+
+    - name: Installer SoftHSM
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n softhsm-kernel -n softhsm 2>/dev/null | grep "STATUS: deployed"; then
+          echo "Kernel SoftHSM already installed, skipping"
+        else
+          helm -n softhsm upgrade --install softhsm-kernel mosip/softhsm \
+            -f softhsm-values.yaml \
+            --version "12.0.1" --wait --timeout {{ helm_wait_timeout }}
+        fi
+        if helm status -n softhsm-ida -n softhsm 2>/dev/null | grep "STATUS: deployed"; then
+          echo "IDA SoftHSM already installed, skipping"
+        else
+          helm -n softhsm upgrade --install softhsm-ida mosip/softhsm \
+            -f softhsm-values.yaml \
+            --version "12.0.1" --wait --timeout {{ helm_wait_timeout }}
+        fi
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/softhsm"
+    
+    - name: Initialiser le Namespace MinIO
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: minio
+    
+    - name: Installer MinIO
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n minio minio | grep "STATUS: deployed" >/dev/null 2>&1; then
+          ROOT_PASSWORD=$(kubectl get secret -n minio minio -o jsonpath='{.data.root-password}' | base64 --decode)
+          EXTRA_ARGS="--set auth.rootPassword=$ROOT_PASSWORD"
+        else
+          EXTRA_ARGS=""
+        fi
+        helm -n minio upgrade --install minio mosip/minio \
+          --version 10.1.6 \
+          $EXTRA_ARGS \
+          -f minio-values.yaml
+        helm -n minio upgrade --install istio-addons chart/istio-addons \
+          --set externalHost={{ mosip_minio_host }}
+        kubectl --context {{ cluster_name }} apply -f minio-external-service.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/minio"
+    
+    - name: Initialiser le Namespace S3
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: s3
+    
+    - name: Copier les credentials de MinIO dans le Namespace S3
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        MINIO_USER=$(kubectl -n minio get secret minio -o jsonpath='{.data.root-user}' | base64 --decode)
+        MINIO_PASSWORD=$(kubectl -n minio get secret minio -o jsonpath='{.data.root-password}' | base64 --decode)
+        kubectl -n s3 create configmap s3 \
+          --from-literal=s3-user-key=$MINIO_USER \
+          --from-literal=s3-region="" \
+          --dry-run=client  -o yaml | kubectl apply -f -
+        kubectl -n s3 create secret generic s3 \
+          --from-literal=s3-user-secret=$MINIO_PASSWORD \
+          --from-literal=s3-pretext-value=minio \
+          --dry-run=client  -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+
+    - name: Initialiser le Namespace Clamav
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: clamav
+    
+    - name: Installer Clamav
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n clamav upgrade --install clamav wiremind/clamav \
+          -f clamav-values.yaml \
+          --version "2.4.1" --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/clamav"
+    
+    - name: Initialiser le Namespace ActiveMQ
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: activemq
+    
+    - name: Installer ActiveMQ
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n activemq upgrade --install activemq mosip/activemq-artemis \
+          -f activemq-values.yaml \
+          --set istio.hosts[0]="{{ mosip_activemq_host }}" \
+          --version "0.0.2" --wait --timeout {{ helm_wait_timeout }}
+        kubectl patch service activemq-activemq-artemis-slave -n activemq \
+          -p '{"spec":{"publishNotReadyAddresses":true},"metadata":{"annotations":{"service.alpha.kubernetes.io/tolerate-unready-endpoints":"true"}}}' --type=merge
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/activemq"
+    
+    - name: Initialiser le Namespace Kafka
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: kafka
+    
+    - name: Installer Kafka
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kafka upgrade --install kafka mosip/kafka \
+          -f kafka-values.yaml \
+          --version "18.3.1" --wait --timeout {{ helm_wait_timeout }}
+        helm -n kafka upgrade --install kafka-ui kafka-ui/kafka-ui \
+          -f kafka-ui-values.yaml \
+          --version "0.4.2" --wait --timeout {{ helm_wait_timeout }}
+        helm -n kafka upgrade --install istio-addons chart/istio-addons \
+          --set kafkaUiHost={{ mosip_kafka_host }} \
+          --set installName=kafka-ui
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external/kafka"
+    
+    - name: Initialiser le Namespace de Messagerie
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: msg-gateways
+    
+    - name: Initialiser les configurations de Messagerie
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n msg-gateways delete --ignore-not-found=true configmap msg-gateway
+        kubectl -n msg-gateways create configmap msg-gateway \
+          --from-literal="smtp-host={{ message_gw.smtp.host }}" \
+          --from-literal="sms-host={{ message_gw.sms.host }}" \
+          --from-literal="smtp-port={{ message_gw.smtp.port }}" \
+          --from-literal="sms-port={{ message_gw.sms.port }}" \
+          --from-literal="smtp-username={{ message_gw.smtp.user }}" \
+          --from-literal="sms-username={{ message_gw.sms.user }}" --dry-run=client -o yaml | kubectl apply -f -
+        kubectl -n msg-gateways create secret generic msg-gateway \
+          --from-literal="smtp-secret={{ message_gw.smtp.secret }}" \
+          --from-literal="sms-secret={{ message_gw.sms.secret }}" \
+          --from-literal="sms-authkey={{ message_gw.sms.key }}" --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external"
+    
+    - name: Charger les accès aux registres de conteneurs privés
+      ansible.builtin.shell: |
+        set -euo pipefail
+        kubectl create secret docker-registry {{ item.name }} \
+          --docker-server={{ item.server }} \
+          --docker-username={{ item.username }} \
+          --docker-password={{ item.password }} \
+          --docker-email={{ item.email }} \
+          --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+      loop: "{{ private_registries | default([]) }}"
+      when: private_registries | default([]) | length > 0
+      no_log: true
+    
+    - name: Initialiser le Namespace Conf Secrets
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: conf-secrets
+    
+    - name: Initialiser les secrets pour Config Server
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n conf-secrets conf-secrets 2>/dev/null | grep "STATUS: deployed"; then 
+          echo "Secrets for Config Server already initialized"
+          exit 0
+        fi
+        helm -n conf-secrets upgrade --install conf-secrets mosip/conf-secrets \
+          --version "12.0.1" --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: Initialiser le Namespace MOSIP Landing Page
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: landing-page
+    
+    - name: Initialiser le ConfigMap global MOSIP Landing Page
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: global
+        src_namespace: default
+        dst_namespace: landing-page
+
+    - name: Installer MOSIP Landing Page
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n landing-page upgrade --install landing-page mosip/landing-page \
+          --set landing.version="{{ mosip_version }}" \
+          --set landing.name="{{ mosip_installation_name }}" \
+          --set landing.api="{{ mosip_api_host }}" \
+          --set landing.apiInternal="{{ mosip_api_internal_host }}" \
+          --set landing.admin="{{ mosip_admin_host }}"  \
+          --set landing.prereg="{{ mosip_prereg_host }}"  \
+          --set landing.kafka="{{ mosip_kafka_host }}" \
+          --set landing.kibana="{{ mosip_kibana_host }}" \
+          --set landing.activemq="{{ mosip_activemq_host }}"  \
+          --set landing.minio="{{ mosip_minio_host }}" \
+          --set landing.keycloak="{{ mosip_iam_external_host }}"  \
+          --set landing.regclient="{{ mosip_regclient_host }}"  \
+          --set landing.postgres.host="{{ mosip_postgres_host }}" \
+          --set landing.postgres.port="5432" \
+          --set landing.pmp="{{ mosip_pmp_host }}" \
+          --set landing.compliance="{{ mosip_compliance_host }}" \
+          --set landing.resident="{{ mosip_resident_host }}" \
+          --set landing.esignet="{{ esignet_host }}" \
+          --set landing.smtp="{{ mosip_smtp_host }}" \
+          --set landing.healthservices="{{ mosip_healthservices_host }}" \
+          --set istio.host="{{ mosip_installation_domain }}" \
+          --version "12.0.1" --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-external"
+    
+    - name: Initialiser le Namespace ReCaptcha
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: captcha
+    
+    - name: Charger les clés ReCaptcha
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n captcha create secret generic mosip-captcha \
+          --from-literal=prereg-captcha-site-key="{{ recaptcha.pre_registration.site_key }}" \
+          --from-literal=prereg-captcha-secret-key="{{ recaptcha.pre_registration.secret_key }}" \
+          --from-literal=resident-captcha-site-key="{{ recaptcha.resident_ui.site_key }}" \
+          --from-literal=resident-captcha-secret-key="{{ recaptcha.resident_ui.secret_key }}" \
+          --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+      no_log: true
+

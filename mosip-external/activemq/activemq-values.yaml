@@ -1,0 +1,26 @@
+istio:
+  enabled: true
+  hosts:
+    - will.be.overriden
+  ingressController:
+    name: ingressgateway-internal
+  prefix: /
+
+replicas: 1
+
+image:
+  pullPolicy: Always
+  pullSecrets: []
+  registry: docker.io
+  repository: mosipqa/activemq-artemis
+  tag: 1.1.5
+
+persistence:
+  testJournalPerformance: AUTO
+  enabled: true
+  ## If defined, volume.beta.kubernetes.io/storage-class: <storageClass>
+  ## Default: volume.alpha.kubernetes.io/storage-class: default
+  ##
+  storageClass: longhorn
+  accessMode: ReadWriteOnce
+  size: 8Gi

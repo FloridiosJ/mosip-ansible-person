@@ -1,0 +1,245 @@
+- name: Installer les dépendances de Mimoto
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "esignet-main"
+    mosip_cluster_name: "mosip-main"
+    mosip_ingress_host: "m-master"
+    mosip_ingress_ip: "{{ hostvars[mosip_ingress_host]['wg_address'] }}"
+    helm_wait_timeout: 15m
+  vars_files:
+    - vars/global-vars.yml
+    - vars/08-mimoto-external-vars.yml
+
+  tasks:
+    - name: Transférer le répertoire mimoto-external
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/mimoto-external/"
+        dest: "{{ home_path }}/mimoto-external/"
+        recursive: true
+    
+    - name: Initialiser le Namespace injiweb
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: injiweb
+        istio_injection: enabled
+    
+    - name: Copier les Secrets Postgres pour Mimoto
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: postgres-postgresql
+        src_namespace: postgres
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: injiweb
+        dst_cluster_name: "{{ cluster_name }}"
+    
+    - name: Initialiser Postgres si nécessaire
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        DB_USER_PASSWORD=$( kubectl -n postgres get secrets db-common-secrets -o jsonpath={.data.db-dbuser-password} | base64 -d )
+        if helm status -n injiweb postgres-init-mimoto 2>/dev/null | grep "STATUS: deployed"; then
+          echo "Postgres already initialized"
+          exit 0
+        fi
+        helm -n injiweb delete postgres-init-mimoto || true
+        kubectl -n injiweb delete secret db-common-secrets --ignore-not-found
+        helm -n injiweb install postgres-init-mimoto mosip/postgres-init \
+          --version 0.0.1-develop \
+          -f postgres-init-values.yaml \
+          --set dbUserPasswords.dbuserPassword="$DB_USER_PASSWORD" \
+          --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mimoto-external/postgres"
+    
+    - name: Copier les ConfigMap pour Partner Onboarder
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ item.src_cluster_name | default(cluster_name) }}"
+        dst_namespace: injiweb
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ mimoto_partner_onboarder.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.src_cluster_name | default(cluster_name) }}/{{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: Copier les Secrets pour Partner Onboarder
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ item.src_cluster_name | default(cluster_name) }}"
+        dst_namespace: injiweb
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ mimoto_partner_onboarder.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.src_cluster_name | default(cluster_name) }}/{{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: Copier les valeurs pour Partner Onboarder
+      template:
+        src: "{{ playbook_dir }}/mimoto-external/partner-onboarder/partner-onboarder-values.yaml.j2"
+        dest: "{{ home_path }}/mimoto-external/partner-onboarder/partner-onboarder-values.yaml"
+    
+    - name: Lancer l'onboarding des Partenaires Mimoto si nécessaire
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n injiweb mimoto-partner-onboarder 2>/dev/null | grep "STATUS: deployed"; then
+          echo "Mimoto Partner Onboarder already initialized"
+          exit 0
+        fi
+        helm -n injiweb delete mimoto-partner-onboarder 2>/dev/null || true
+        helm -n injiweb install mimoto-partner-onboarder mosip/partner-onboarder \
+          --version 1.3.0-beta.1 \
+          -f partner-onboarder-values.yaml \
+          --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mimoto-external/partner-onboarder"
+    
+    - name: Enregistrer le Secret du coffre PKCS12 des Partenaires Mimoto
+      ansible.builtin.shell: |
+        kubectl --context {{ cluster_name }} -n injiweb create secret generic mimoto-oidc-keystore-password \
+          --from-literal=mimoto-oidc-keystore-password='mosip123' --dry-run=client -o yaml | kubectl apply -f -
+      args:
+        executable: /bin/bash
+    
+    - name: Copier les Secrets du Partner Onboarder pour Config Server
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: mimoto-oidc-keystore-password
+        src_namespace: injiweb
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: config-server
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ mimoto_partner_onboarder.copy_secrets_to_config_server }}"
+      loop_control:
+        label: "Namespace: injiweb - Secret: {{ item.name }}"
+    
+    - name: Mettre à jour Config Server pour Partner Onboarder
+      ansible.builtin.shell: |
+        set -e
+        kubectl --context {{ cluster_name }} -n config-server set env \
+          --keys=mimoto-wallet-binding-partner-api-key --from secret/mimoto-wallet-binding-partner-api-key deployment/config-server \
+          --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl --context {{ cluster_name }} -n config-server set env \
+          --keys=mimoto-oidc-partner-clientid --from secret/mimoto-oidc-partner-clientid deployment/config-server \
+          --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl --context {{ cluster_name }} -n config-server set env \
+          --keys=mimoto-oidc-keystore-password --from secret/mimoto-oidc-keystore-password deployment/config-server \
+          --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl --context {{ cluster_name }} -n config-server get deploy -o name | xargs -n1 -t kubectl --context {{ cluster_name }} -n config-server rollout status --timeout={{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+
+    - name: Copier les ConfigMaps Mimoto
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: injiweb
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ mimoto.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: Copier les Secrets Mimoto
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: injiweb
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ mimoto.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: Ajouter l'URL de Datashare INJI dans Config Server
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        DEFAULT_INJI_DATASHARE_HOST=$(kubectl --context {{ cluster_name }} get cm inji-stack-config \
+          -n config-server -o jsonpath={.data.inji-datashare-host})
+        if [ -z "$DEFAULT_INJI_DATASHARE_HOST" ]; then
+          echo "Adding INJI_DATASHARE_HOST to config-server deployment"
+          kubectl --context {{ cluster_name }} patch configmap inji-stack-config -n config-server \
+            --type merge -p "{\"data\": {\"inji-datashare-host\": \"datashare-inji.injiweb\"}}"
+          kubectl --context {{ cluster_name }} patch configmap inji-stack-config -n default \
+            --type merge -p "{\"data\": {\"inji-datashare-host\": \"datashare-inji.injiweb\"}}"
+          kubectl --context {{ cluster_name }} -n config-server set env \
+            --keys=inji-datashare-host --from configmap/inji-stack-config deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+          kubectl --context {{ cluster_name }} -n config-server get deploy -o name | xargs -n1 -t kubectl --context {{ cluster_name }} -n config-server rollout status --timeout={{ helm_wait_timeout }}
+        else
+          echo "INJI_DATASHARE_HOST already set in config-server deployment"
+        fi
+      args:
+        executable: /bin/bash
+    
+    - name: Installer Datashare pour INJI
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status datashare-inji -n injiweb 2>/dev/null | grep -q "STATUS: deployed"; then
+          echo "Datashare for INJI Web already deployed, skipping installation"; exit 0;
+        fi
+        helm upgrade --install datashare-inji mosip/datashare -n injiweb \
+          --version 1.3.0-beta.2 -f datashare-values.yaml --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mimoto-external/datashare"
+    
+    - name: Initialiser le coffre de clés PKCS12 Mimoto si nécessaire
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n injiweb mimoto-keygen 2>/dev/null | grep "STATUS: deployed"; then 
+          echo "Keystore already initialized"
+          exit 0
+        fi
+        kubectl --context {{ cluster_name }} -n injiweb delete job mimoto-keygen --ignore-not-found
+        helm upgrade --install mimoto-keygen mosip/keygen -n injiweb \
+          --version 1.3.0-beta.2 -f mimoto-keygen-values.yaml \
+          --wait --timeout {{ helm_wait_timeout }} --wait-for-jobs
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mimoto-external/mimoto-keygen"
+    
+    - name: Copier les valeurs à jour des Secrets Config Server
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: mimoto-oidc-keystore-password
+        src_namespace: injiweb
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: config-server
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ mimoto_partner_onboarder.copy_secrets_to_config_server }}"
+      loop_control:
+        label: "Namespace: injiweb - Secret: {{ item.name }}"
+    
+    - name: Mettre à jour Config Server avec les nouvelles valeurs des Secrets
+      ansible.builtin.shell: |
+        set -e
+        kubectl --context {{ cluster_name }} -n config-server set env \
+          --keys=mimoto-wallet-binding-partner-api-key --from secret/mimoto-wallet-binding-partner-api-key deployment/config-server \
+          --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl --context {{ cluster_name }} -n config-server set env \
+          --keys=mimoto-oidc-partner-clientid --from secret/mimoto-oidc-partner-clientid deployment/config-server \
+          --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl --context {{ cluster_name }} -n config-server set env \
+          --keys=mimoto-oidc-keystore-password --from secret/mimoto-oidc-keystore-password deployment/config-server \
+          --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl --context {{ cluster_name }} -n config-server get deploy -o name | xargs -n1 -t kubectl --context {{ cluster_name }} -n config-server rollout status --timeout={{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash

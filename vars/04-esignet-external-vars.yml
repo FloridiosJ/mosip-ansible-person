@@ -1,0 +1,42 @@
+esignet_postgres:
+  copy_secrets:
+    - name: postgres-postgresql
+      namespace: postgres
+  user_password: "SECRET"
+
+esignet_config_server:
+  copy_configmaps:
+    - name: esignet-global
+      namespace: esignet
+      src_cluster_name: esignet-main
+  copy_secrets:
+    - name: keycloak
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: keycloak-client-secrets
+      namespace: keycloak
+      src_cluster_name: mosip-main
+    - name: esignet-softhsm
+      namespace: softhsm
+      src_cluster_name: esignet-main
+    - name: db-common-secrets
+      namespace: postgres
+      src_cluster_name: esignet-main
+    - name: esignet-captcha
+      namespace: captcha
+      src_cluster_name: esignet-main
+    - name: esignet-misp-onboarder-key
+      namespace: esignet
+      src_cluster_name: esignet-main
+  gitRepo:
+    uri: https://github.com/mosip/esignet-config
+    version: v1.2.0.1
+    searchFolders: ""
+    private: "false"
+    username: "SECRET"
+    token: "SECRET"
+
+esignet_captcha:
+  key: "SECRET"
+  secret: "SECRET"
+

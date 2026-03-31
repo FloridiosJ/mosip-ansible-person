@@ -1,0 +1,62 @@
+- name: Installer INJI Certify pour MOSIP IDMS
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "esignet-main"
+    helm_wait_timeout: 15m
+  vars_files:
+    - vars/global-vars.yml
+    - vars/07-injicertify-core-vars.yml
+  
+  tasks:
+    - name: Transférer le répertoire injicertify-core
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/injicertify-core/"
+        dest: "{{ home_path }}/injicertify-core/"
+        recursive: true
+
+    - name: Copier les ConfigMaps Inji Certify
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: inji-certify
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ injicertify_mosipid.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: Copier les Secrets Inji Certify
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        src_cluster_name: "{{ cluster_name }}"
+        dst_namespace: inji-certify
+        dst_cluster_name: "{{ cluster_name }}"
+      loop: "{{ injicertify_mosipid.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    # - name: Activer le profil default,mosipid-identity
+    #   ansible.builtin.shell: |
+    #     kubectl --context {{ cluster_name }} -n inji-certify patch configmap config-server-share \
+    #       --type merge -p "{\"data\": {\"active_profile_env\": \"default,mosipid-identity\"}}"
+    #   args:
+    #     executable: /bin/bash
+
+    - name: Installer INJI Certify
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n inji-certify upgrade --install inji-certify mosip/inji-certify \
+          --set istio.hosts[0]={{ injicertify_host }} \
+          -f injicertify-mosipid-values.yaml \
+          --version 0.13.0-develop --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/injicertify-core"

@@ -1,0 +1,25 @@
+env:
+  enhanced_cookie_protection: "False"
+  variables: []
+ingress:
+{% if not is_local_domain %}
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+{% endif %}
+  enabled: true
+  hosts:
+  - host: {{ mosip_pgadmin_host }}
+    paths:
+    - path: /
+      pathType: Prefix
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - {{ mosip_pgadmin_host }}
+    secretName: {{ mosip_pgadmin_host }}
+persistentVolume:
+  accessModes:
+  - ReadWriteOnce
+  enabled: true
+  size: 2Gi
+  storageClass: longhorn

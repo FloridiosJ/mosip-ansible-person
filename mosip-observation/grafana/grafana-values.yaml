@@ -1,0 +1,15 @@
+grafana.ini:
+  users:
+    viewers_can_edit: true
+ingress:
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+  enabled: true
+  ingressClassName: nginx
+  labels: {}
+  path: /
+  pathType: Prefix
+persistence:
+  enabled: true
+  size: 4Gi
+  storageClassName: longhorn

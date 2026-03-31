@@ -1,0 +1,1290 @@
+- name: Installer les services de MOSIP
+  hosts: m-master
+  become: true
+  become_user: "{{ username }}"
+  vars:
+    cluster_name: "mosip-main"
+    helm_wait_timeout: 25m
+    rollout_wait_timeout: 1h
+  vars_files:
+    - vars/global-vars.yml
+    - vars/03-mosip-core-vars.yml
+    - vars/03-mosip-core-secret.yml
+
+  tasks:
+    - name: Transférer le répertoire mosip-core
+      ansible.posix.synchronize:
+        src: "{{ playbook_dir }}/mosip-core/"
+        dest: "{{ home_path }}/mosip-core/"
+        recursive: true
+
+    - name: "[1-Config Server] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: config-server
+    
+    - name: "[1-Config Server] Copier les Secrets"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: config-server
+      loop: "{{ config_server.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: "[1-Config Server] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: config-server
+      loop: "{{ config_server.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[1-Config Server] Installer Config Server"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm upgrade --install -n config-server config-server mosip/config-server \
+           --version "12.0.1" \
+           --set gitRepo.uri="{{ config_server.gitRepo.uri }}" \
+           --set gitRepo.version="{{ config_server.gitRepo.version }}" \
+           --set gitRepo.searchFolders="{{ config_server.gitRepo.searchFolders }}" \
+           --set gitRepo.private="{{ config_server.gitRepo.private }}" \
+           --set gitRepo.username="{{ config_server.gitRepo.username }}" \
+           --set gitRepo.token="{{ config_server.gitRepo.token }}" \
+           --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[2-Artifactory] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: artifactory
+    
+    - name: "[2-Artifactory] Installer Artifactory"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n artifactory upgrade --install artifactory mosip/artifactory \
+          --version "12.0.1" \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[3-Key Manager] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: keymanager
+    
+    - name: "[3-Key Manager] Installer les filtres Envoy"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl apply -n keymanager -f idle_timeout_envoyfilter.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/keymanager"
+    
+    - name: "[3-Key Manager] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: keymanager
+      loop: "{{ key_manager.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[3-Key Manager] Générer les clés et certificats"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if kubectl get job kernel-keygen -n keymanager -o jsonpath='{.status.succeeded}' 2>/dev/null   | grep -q '^1$'; then
+          echo "Keygen Job already done"; exit 0; fi
+        helm -n keymanager install kernel-keygen mosip/keygen \
+          --version 12.0.1 \
+          --set springConfigNameEnv="kernel" \
+          --set softHsmCM="softhsm-kernel-share" \
+          --wait --wait-for-jobs --timeout 60m
+      args:
+        executable: /bin/bash
+    
+    - name: "[3-Key Manager] Installer Key Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n keymanager upgrade --install keymanager mosip/keymanager \
+          --version "12.0.1" \
+          --set image.repository=haytao/kernel-keymanager-service \
+          --set image.tag=1.2.0.1 \
+          --wait --timeout 60m
+        kubectl -n keymanager get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n keymanager rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[4-WebSub] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: websub
+    
+    - name: "[4-WebSub] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: websub
+      loop: "{{ websub.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[4-WebSub] Installer WebSub"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n websub install websub-consolidator mosip/websub-consolidator --version "12.0.1" --wait --timeout {{ helm_wait_timeout }}
+        helm -n websub install websub mosip/websub --version "12.0.1" --wait --timeout {{ helm_wait_timeout }}
+        kubectl -n websub get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n websub rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[5-Mock SMTP] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: mock-smtp
+    
+    - name: "[5-Mock SMTP] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: mock-smtp
+      loop: "{{ mock_stmp.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[5-Mock SMTP] Installer Mock SMTP"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n mock-smtp install mock-smtp mosip/mock-smtp --version "1.0.0" \
+          --set istio.hosts\[0\]={{ mosip_smtp_host }} \
+          --wait --timeout {{ helm_wait_timeout }}
+        kubectl -n mock-smtp get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n mock-smtp rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: kernel
+    
+    - name: "[6-Kernel] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: kernel
+      loop: "{{ kernel.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[6-Kernel] Installer Auth Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install authmanager mosip/authmanager \
+          --set enable_insecure=true \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer Audit Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install auditmanager mosip/auditmanager \
+          --set enable_insecure=true \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer ID Generator"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install idgenerator mosip/idgenerator \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer Master Data"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install masterdata mosip/masterdata \
+          --set istio.corsPolicy.allowOrigins\[0\].exact=https://{{ mosip_admin_host }} \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer OTP Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install otpmanager mosip/otpmanager \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer PRID Generator"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install pridgenerator mosip/pridgenerator \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer RID Generator"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install ridgenerator mosip/ridgenerator \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer Sync Data"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install syncdata mosip/syncdata \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Installer Notifier"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n kernel upgrade --install notifier mosip/notifier \
+          --version "12.0.1"
+      args:
+        executable: /bin/bash
+    
+    - name: "[6-Kernel] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n kernel get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n kernel rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[7-Master Data Loader] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: masterdata-loader
+    
+    - name: "[7-Master Data Loader] Copier les Secrets"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: masterdata-loader
+      loop: "{{ masterdata_loader.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+      
+    - name: "[7-Master Data Loader] Installer Master Data Loader"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        # if kubectl get job -n masterdata-loader masterdata-loader -o jsonpath='{.status.succeeded}' 2>/dev/null | grep -q '^1$'; then
+        #   echo "Master Data Loader Job already done"; exit 0; fi
+        kubectl delete job -n masterdata-loader masterdata-loader --ignore-not-found=true
+        helm -n masterdata-loader upgrade --install masterdata-loader ./masterdata-loader-chart \
+          --set gitRepository={{ masterdata_git_repository }} \
+          --set gitUsername={{ masterdata_git_username }} \
+          --set gitToken={{ masterdata_git_token }} \
+          --set gitPrivate={{ masterdata_git_private }} \
+          --set gitBranch={{ masterdata_git_branch }} \
+          --wait --wait-for-jobs --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/masterdata-loader"
+    
+    - name: "[8-BioSDK Server] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: biosdk
+    
+    - name: "[8-BioSDK Server] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: biosdk
+      loop: "{{ biosdk_server.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[8-BioSDK Server] Installer BioSDK Server"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n biosdk upgrade --install biosdk-service mosip/biosdk-service \
+          --version "12.0.1" \
+          -f biodsk-server-values.yaml \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/biosdk-server"
+    
+    - name: "[9-Packet Manager] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: packetmanager
+    
+    - name: "[9-Packet Manager] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: packetmanager
+      loop: "{{ packet_manager.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[9-Packet Manager] Installer Packet Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n packetmanager upgrade --install packetmanager mosip/packetmanager \
+          --version "12.0.1" \
+          --wait --timeout {{ helm_wait_timeout }}
+        kubectl -n packetmanager get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n packetmanager rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[10-Data Share] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: datashare
+    
+    - name: "[10-Data Share] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: datashare
+      loop: "{{ datashare.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[10-Data Share] Installer Data Share"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n datashare upgrade --install datashare mosip/datashare \
+          --version "12.0.1" \
+          --wait --timeout {{ helm_wait_timeout }}
+        kubectl -n datashare get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n datashare rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: prereg
+    
+    - name: "[11-PreRegistration] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: prereg
+      loop: "{{ prereg.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[11-PreRegistration] Installer Gateway Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-gateway mosip/prereg-gateway \
+          --version "12.0.1" \
+          --set istio.hosts\[0\]={{ mosip_prereg_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Installer Captcha Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-captcha mosip/prereg-captcha \
+          --version "12.0.1" \
+          --set istio.hosts\[0\]={{ mosip_prereg_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Installer Application Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-application mosip/prereg-application \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Installer Booking Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-booking mosip/prereg-booking \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+
+    - name: "[11-PreRegistration] Installer Data Sync Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-datasync mosip/prereg-datasync \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Installer Batch Job Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-batchjob mosip/prereg-batchjob \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Installer UI / Frontend"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n prereg upgrade --install prereg-ui mosip/prereg-ui \
+          --version "12.0.1" \
+          --set prereg.apiHost={{ mosip_prereg_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[11-PreRegistration] Installer le filtre Envoy"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl apply -n prereg -f rate-control-envoyfilter.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/prereg"
+    
+    - name: "[11-PreRegistration] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n prereg get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n prereg rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[12-ID Repository] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: idrepo
+    
+    - name: "[12-ID Repository] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: idrepo
+      loop: "{{ idrepo.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[12-ID Repository] Lancer la génération de Salt"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if kubectl get job idrepo-saltgen -n idrepo -o jsonpath='{.status.succeeded}' 2>/dev/null | grep -q '^1$'; then
+          echo "Salt generation Job already done"; exit 0; fi
+        helm -n idrepo install idrepo-saltgen  mosip/idrepo-saltgen \
+          --version "12.0.1" \
+          --wait --wait-for-jobs --timeout 60m
+      args:
+        executable: /bin/bash
+    
+    - name: "[12-ID Repository] Installer Credential Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n idrepo upgrade --install credential mosip/credential \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[12-ID Repository] Installer Credential Request Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n idrepo upgrade --install credentialrequest mosip/credentialrequest \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[12-ID Repository] Installer Identity Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n idrepo upgrade --install identity mosip/identity \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[12-ID Repository] Installer VID Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n idrepo upgrade --install vid mosip/vid \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+
+    - name: "[12-ID Repository] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n idrepo get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n idrepo rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[13-Partner Management] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: pms
+    
+    - name: "[13-Partner Management] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: pms
+      loop: "{{ pms.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[13-Partner Management] Installer Partner Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n pms upgrade --install pms-partner mosip/pms-partner \
+          --version "12.0.1" \
+          --set istio.corsPolicy.allowOrigins\[0\].prefix=https://{{ mosip_pmp_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[13-Partner Management] Installer Policy Manager"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n pms upgrade --install pms-policy mosip/pms-policy \
+          --version "12.0.1" \
+          --set istio.corsPolicy.allowOrigins\[0\].prefix=https://{{ mosip_pmp_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[13-Partner Management] Installer PMP UI"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n pms upgrade --install pmp-ui mosip/pmp-ui \
+          --version "12.0.1" \
+          --set pmp.apiUrl=https://{{ mosip_api_internal_host }}/ \
+          --set istio.hosts=["{{ mosip_pmp_host }}"] \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[13-Partner Management] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n pms get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n pms rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[14-Mock ABIS] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: abis
+    
+    - name: "[14-Mock ABIS] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: abis
+      loop: "{{ mock_abis.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[14-Mock ABIS] Installer Mock ABIS"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n abis upgrade --install mock-abis mosip/mock-abis \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+        kubectl -n abis get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n abis rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[15-Mock MV] Installer Mock MV"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n abis upgrade --install mock-mv mosip/mock-mv \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+        kubectl -n abis get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n abis rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: regproc
+    
+    - name: "[16-Registration Processor] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: regproc
+      loop: "{{ regproc.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[16-Registration Processor] Lancer le génération de Salt"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if kubectl get job regproc-salt -n regproc -o jsonpath='{.status.succeeded}' 2>/dev/null | grep -q '^1$'; then
+          echo "Salt generation Job already done"; exit 0; fi
+        helm -n regproc upgrade --install regproc-salt mosip/regproc-salt \
+          --version "12.0.1" \
+          --wait --wait-for-jobs --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Installer Workflow Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-workflow mosip/regproc-workflow \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Installer Status Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-status mosip/regproc-status \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Installer Camel Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-camel mosip/regproc-camel \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+
+    - name: "[16-Registration Processor] Installer PKT Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-pktserver mosip/regproc-pktserver \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Installer les Groupes de Traitement"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+
+        helm -n regproc upgrade --install regproc-group{{ item }} mosip/regproc-group{{ item }} \
+          --version "12.0.1" \
+          {% if item == 1 %}
+          --set persistence.storageClass="{{ regproc.group1.storage_class }}" \
+          --set persistence.size="{{ regproc.group1.storage_size }}" \
+          {% endif %}
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+      loop: "{{ range(1, 8) | list }}"
+      loop_control:
+        label: "Groupe {{ item }}"
+    
+    - name: "[16-Registration Processor] Installer Trans Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-trans mosip/regproc-trans \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Installer Notifier Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-notifier mosip/regproc-notifier \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Installer Reprocess Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-reprocess mosip/regproc-reprocess \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+
+    - name: "[16-Registration Processor] Installer Landing Zone Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regproc upgrade --install regproc-landingzone mosip/regproc-landingzone \
+          --version "12.0.2" \
+          --set image.repository=mosipdev/registration-processor-landing-zone \
+          --set image.tag=v1.2.0.1 \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[16-Registration Processor] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n regproc get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n regproc rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[17-Admin] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: admin
+    
+    - name: "[17-Admin] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: admin
+      loop: "{{ admin.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[17-Admin] Installer Admin Proxy"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n admin apply -f admin-proxy.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/admin"
+    
+    - name: "[17-Admin] Installer Admin Hotlist"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n admin upgrade --install admin-hotlist mosip/admin-hotlist \
+          --version "12.0.1" \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[17-Admin] Installer Admin Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n admin upgrade --install admin-service mosip/admin-service \
+          --version "12.0.1" \
+          --set istio.corsPolicy.allowOrigins\[0\].prefix=https://{{ mosip_admin_host }} \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[17-Admin] Installer Admin UI"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n admin upgrade --install admin-ui mosip/admin-ui \
+          --version "12.0.1" \
+          --set admin.apiUrl=https://{{ mosip_api_internal_host }}/v1/ \
+          --set istio.hosts\[0\]={{ mosip_admin_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[17-Admin] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n admin get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n admin rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: "[18-ID Authentication] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: ida
+    
+    - name: "[18-ID Authentication] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: ida
+      loop: "{{ ida.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[18-ID Authentication] Lancer le génération des clés"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if kubectl get job ida-keygen -n ida -o jsonpath='{.status.succeeded}' 2>/dev/null | grep -q '^1$'; then
+          echo "Keygen Job already done"; exit 0; fi
+        helm -n ida upgrade --install ida-keygen mosip/keygen \
+          --version "12.0.1" \
+          --set springConfigNameEnv="id-authentication" \
+          --set softHsmCM="softhsm-ida-share" \
+          --wait --wait-for-jobs --timeout 60m
+      args:
+        executable: /bin/bash
+    
+    - name: "[18-ID Authentication] Installer IDA Auth Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n ida upgrade --install ida-auth mosip/ida-auth \
+          --version "12.0.1" \
+          --set enable_insecure=true \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[18-ID Authentication] Installer IDA Internal Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n ida upgrade --install ida-internal mosip/ida-internal \
+          --version "12.0.1" \
+          --set enable_insecure=true \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[18-ID Authentication] Installer IDA OTP Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n ida upgrade --install ida-otp mosip/ida-otp \
+          --version "12.0.1" \
+          --set enable_insecure=true \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[18-ID Authentication] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n ida get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n ida rollout status
+      args:
+        executable: /bin/bash
+
+    - name: "[19-Print] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: print
+    
+    - name: "[19-Print] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: print
+      loop: "{{ print.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[19-Print] Installer Print Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n print upgrade --install print-service mosip/print-service \
+          --version "12.0.1" \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[20-Partner Onboarder] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: onboarder
+        istio_injection: disabled
+    
+    - name: "[20-Partner Onboarder] Nettoyage"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n onboarder --ignore-not-found=true delete cm s3
+      args:
+        executable: /bin/bash
+    
+    - name: "[20-Partner Onboarder] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: onboarder
+      loop: "{{ partner_onboarder.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[20-Partner Onboarder] Copier les Secrets"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: onboarder
+      loop: "{{ partner_onboarder.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+    
+    - name: "[20-Partner Onboarder] Exécuter la tâche d'onboarding"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        if helm status -n onboarder partner-onboarder | grep -q "STATUS: deployed" 2>/dev/null; then
+          echo "Partner Onboarder Jobs already done"; exit 0; fi
+        s3_user_key=$(kubectl -n s3 get cm s3 -o jsonpath='{.data.s3-user-key}')
+        helm -n onboarder upgrade --install partner-onboarder mosip/partner-onboarder \
+          --version "12.0.1" \
+          --set onboarding.configmaps.onboarding.ENABLE_INSECURE=true \
+          --set onboarding.configmaps.s3.s3-host="{{ partner_onboarder.s3.url }}" \
+          --set onboarding.configmaps.s3.s3-user-key="${s3_user_key}" \
+          --set onboarding.configmaps.s3.s3-region="{{ partner_onboarder.s3.region }}" \
+          --set onboarding.configmaps.s3.s3-bucket-name="{{ partner_onboarder.s3.bucket_name }}" \
+          -f partner-onboarder-values.yaml \
+          --wait --wait-for-jobs --timeout 60m
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/partner-onboarder"
+    
+    - name: "[21-MOSIP File Server] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: mosip-file-server
+        istio_injection: disabled
+    
+    - name: "[21-MOSIP File Server] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: mosip-file-server
+      loop: "{{ mosip_file_server.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[21-MOSIP File Server] Installer MOSIP File Server"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n mosip-file-server --ignore-not-found=true delete configmap mosip-file-server
+        kubectl -n mosip-file-server --ignore-not-found=true delete secret keycloak-client-secret
+        KEYCLOAK_CLIENT_SECRET=$( kubectl -n keycloak get secrets keycloak-client-secrets -o yaml | awk '/mosip_regproc_client_secret: /{print $2}' | base64 -d )
+        helm -n mosip-file-server install mosip-file-server mosip/mosip-file-server \
+          --version "12.0.1" \
+          --set mosipfileserver.host="{{ mosip_api_host }}" \
+          --set mosipfileserver.secrets.KEYCLOAK_CLIENT_SECRET="$KEYCLOAK_CLIENT_SECRET" \
+          --set istio.corsPolicy.allowOrigins\[0\].prefix="https://{{ mosip_api_host }}" \
+          --set istio.corsPolicy.allowOrigins\[1\].prefix="https://{{ mosip_api_internal_host }}" \
+          --set istio.corsPolicy.allowOrigins\[2\].prefix=https://verifiablecredential.io \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[22-Registration Client] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: regclient
+
+    - name: "[22-Registration Client] Vérifier le coffre PKCS12 du RegClient"
+      ansible.builtin.stat:
+        path: "{{ home_path }}/mosip-core/regclient/certs/keystore.p12"
+      register: regclient_pkcs12_file
+    
+    - name: "[22-Registration Client] Tester le mot de passe du coffre PKCS12"
+      ansible.builtin.shell: |
+        REGCLIENT_WORKDIR="{{ home_path }}/mosip-core/regclient"
+        docker run --rm \
+          --entrypoint="/usr/local/openjdk-11/bin/keytool" \
+          --workdir="/" \
+          -v ${REGCLIENT_WORKDIR}/certs:/certs \
+          mosipid/registration-client:1.2.0.1 \
+            -list -keystore /certs/keystore.p12 -storepass {{ regclient.keystore_password }} -storetype PKCS12
+      args:
+        executable: /bin/bash
+      register: regclient_pkcs12_passwd
+      failed_when: false
+      changed_when: false
+      no_log: true
+      when: regclient_pkcs12_file.stat.exists
+    
+    - name: "[22-Registration Client] Sauvegarder ancien coffre PKCS12 si le mot de passe a changé"
+      ansible.builtin.shell: |
+        mv {{ home_path }}/mosip-core/regclient/certs/keystore.p12 \
+           {{ home_path }}/mosip-core/regclient/certs/keystore.p12.{{ ansible_facts['date_time']['iso8601'] }}
+      when: regclient_pkcs12_passwd.rc != 0
+    
+    - name: "[22-Registration Client] Générer les certificats de signature"
+      ansible.builtin.shell: |
+        set -e
+        REGCLIENT_WORKDIR="{{ home_path }}/mosip-core/regclient"
+        docker run --rm \
+          --entrypoint="/bin/bash" \
+          --workdir="/" \
+          -v ${REGCLIENT_WORKDIR}/certs:/certs \
+          -v ${REGCLIENT_WORKDIR}/create-signing-certs-docker.sh:/create-signing-certs-docker.sh \
+          -v ${REGCLIENT_WORKDIR}/client-openssl.cnf:/client-openssl.cnf \
+          -v ${REGCLIENT_WORKDIR}/openssl.cnf:/openssl.cnf \
+          -v ${REGCLIENT_WORKDIR}/root-openssl.cnf:/root-openssl.cnf \
+          mosipid/registration-client:1.2.0.1 \
+          /create-signing-certs-docker.sh {{ regclient.keystore_password }}
+      args:
+        executable: /bin/bash
+      when: (not regclient_pkcs12_file.stat.exists) or (regclient_pkcs12_passwd.rc != 0)
+    
+    - name: "[22-Registration Client] Enregistrer le mot de passe du keystore dans k8s"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n regclient delete --ignore-not-found=true secrets keystore-secret-env
+        kubectl -n regclient create secret generic keystore-secret-env --from-literal="keystore_secret_env={{ regclient.keystore_password }}"
+      args:
+        executable: /bin/bash
+      when: (not regclient_pkcs12_file.stat.exists) or (regclient_pkcs12_passwd.rc != 0)
+    
+    - name: "[22-Registration Client] Enregistrer les certificats dans k8s"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n regclient delete --ignore-not-found=true cm regclient-certs
+        kubectl -n regclient create cm regclient-certs --from-file=./certs/
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/regclient"
+      when: (not regclient_pkcs12_file.stat.exists) or (regclient_pkcs12_passwd.rc != 0)
+    
+    - name: "[22-Registration Client] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: regclient
+      loop: "{{ regclient.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[22-Registration Client] Installer le Portail de Téléchargement"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n regclient upgrade --install regclient mosip/regclient \
+          --version "12.0.2" \
+          --set regclient.upgradeServerUrl=https://{{ mosip_regclient_host }} \
+          --set regclient.healthCheckUrl=https://{{ mosip_api_internal_host }}/v1/syncdata/actuator/health \
+          --set regclient.hostName={{ mosip_api_internal_host }} \
+          --set istio.host={{ mosip_regclient_host }} \
+          --wait --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[23-Resident] Initialiser le Namespace"
+      include_tasks: tasks/init-namespace.yml
+      vars:
+        k8s_namespace: resident
+    
+    - name: "[23-Resident] Copier les ConfigMaps"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: configmap
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: resident
+      loop: "{{ resident.copy_configmaps }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - ConfigMap: {{ item.name }}"
+    
+    - name: "[23-Resident] Copier les Secrets"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "{{ item.name }}"
+        src_namespace: "{{ item.namespace }}"
+        dst_namespace: resident
+      loop: "{{ resident.copy_secrets }}"
+      loop_control:
+        label: "Namespace: {{ item.namespace }} - Secret: {{ item.name }}"
+        
+    - name: "[23-Resident] Vérifier l'ID du Client OIDC - Namespace: resident"
+      ansible.builtin.shell: |
+        kubectl get secret resident-oidc-onboarder-key -n resident \
+          -o jsonpath='{.data.resident-oidc-clientid}' 2>/dev/null | base64 -d
+      register: oidc_value_resident
+      changed_when: false
+      failed_when: false
+    
+    - name: "[23-Resident] Initialiser l'ID du Client OIDC si nécessaire"
+      ansible.builtin.shell: |
+        kubectl create secret generic resident-oidc-onboarder-key -n resident \
+          --from-literal=resident-oidc-clientid='' \
+          --dry-run=client -o yaml | kubectl apply -f -
+      when: oidc_value_resident.stdout | length == 0
+    
+    - name: "[23-Resident] Vérifier l'ID du Client OIDC - Namespace: config-server"
+      ansible.builtin.shell: |
+        kubectl get secret resident-oidc-onboarder-key -n config-server \
+          -o jsonpath='{.data.resident-oidc-clientid}' 2>/dev/null | base64 -d
+      register: oidc_value_config_server
+      changed_when: false
+      failed_when: false
+    
+    - name: "[23-Resident] Publier l'ID du Client OIDC dans Config Server"
+      include_tasks: tasks/copy-configmap-secret.yml
+      vars:
+        type: secret
+        map_name: "resident-oidc-onboarder-key"
+        src_namespace: resident
+        dst_namespace: config-server
+      when: oidc_value_resident.stdout != oidc_value_config_server.stdout
+    
+    - name: "[23-Resident] Synchroniser Config Server"
+      ansible.builtin.shell: |
+        set -e
+        kubectl -n config-server set env --keys=resident-oidc-clientid --from secret/resident-oidc-onboarder-key deployment/config-server --prefix=SPRING_CLOUD_CONFIG_SERVER_OVERRIDES_
+        kubectl -n config-server get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n config-server rollout status
+      args:
+        executable: /bin/bash
+      when: oidc_value_resident.stdout != oidc_value_config_server.stdout
+    
+    - name: "[23-Resident] Installer Resident Service"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n resident upgrade --install resident mosip/resident \
+          --version "12.0.1" \
+          --set enable_insecure=true \
+          --set istio.corsPolicy.allowOrigins\[0\].prefix=https://{{ mosip_resident_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[23-Resident] Installer UI / Frontend"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        helm -n resident upgrade --install resident-ui mosip/resident-ui \
+          --version "0.0.1" \
+          --set resident.apiHost={{ mosip_api_host }} \
+          --set istio.hosts\[0\]={{ mosip_resident_host }} \
+          --timeout {{ helm_wait_timeout }}
+      args:
+        executable: /bin/bash
+    
+    - name: "[23-Resident] Attendre que tous les déploiements soient prêts"
+      ansible.builtin.shell: |
+        set -e
+        kubectl config use-context {{ cluster_name }}
+        kubectl -n resident get deploy -o name | xargs -n1 -t kubectl --timeout={{ rollout_wait_timeout }} -n resident rollout status
+      args:
+        executable: /bin/bash
+    
+    - name: Copier les objets Ingress
+      template:
+        src: "{{ playbook_dir }}/mosip-core/common/mosip-services-ingress.yaml.j2"
+        dest: "{{ home_path }}/mosip-core/common/{{ item.name | regex_replace('_', '-') }}.yaml"
+      loop: "{{ mosip_main_ingress }}"
+      loop_control:
+        label: "{{ item.name | regex_replace('_', '-') }}.yaml"
+    
+    - name: Appliquer les objets Ingress
+      ansible.builtin.shell: |
+        set -e
+        kubectl --context {{ cluster_name }} apply -f {{ item.name | regex_replace('_', '-') }}.yaml
+      args:
+        executable: /bin/bash
+        chdir: "{{ home_path }}/mosip-core/common"
+      loop: "{{ mosip_main_ingress }}"
+      loop_control:
+        label: "Ingress for: {{ item.host }}"

@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: global
+  namespace: default
+data:
+  installation-name: {{ mosip_installation_name }}
+  installation-domain: {{ mosip_installation_domain }}
+  mosip-version: {{ mosip_version }}
+  mosip-activemq-host: {{ mosip_activemq_host }}
+  mosip-admin-host: {{ mosip_admin_host }}
+  mosip-api-host: {{ mosip_api_host }}
+  mosip-api-internal-host: {{ mosip_api_internal_host }}
+  mosip-compliance-host: {{ mosip_compliance_host }}
+  mosip-esignet-host: {{ esignet_host }}
+  mosip-healthservices-host: {{ mosip_healthservices_host }}
+  mosip-iam-external-host: {{ mosip_iam_external_host }}
+  mosip-kafka-host: {{ mosip_kafka_host }}
+  mosip-kibana-host: {{ mosip_kibana_host }}
+  mosip-minio-host: {{ mosip_minio_host }}
+  mosip-pmp-host: {{ mosip_pmp_host }}
+  mosip-postgres-host: {{ mosip_postgres_host }}
+  mosip-prereg-host: {{ mosip_prereg_host }}
+  mosip-regclient-host: {{ mosip_regclient_host }}
+  mosip-resident-host: {{ mosip_resident_host }}
+  mosip-signup-host: {{ mosip_signup_host }}
+  mosip-smtp-host: {{ mosip_smtp_host }}
+  is_glowroot_env: absent
